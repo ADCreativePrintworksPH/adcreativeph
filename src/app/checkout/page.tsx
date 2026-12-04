@@ -52,9 +52,11 @@ function CheckoutContent() {
   const [reference, setReference] = useState("");
   const [proofFile, setProofFile] = useState<File | null>(null);
 
-  const supabase = createClient();
+  const [supabase] = useState(() => createClient());
 
   useEffect(() => {
+    let mounted = true;
+
     async function loadCheckout() {
       if (!productId) {
         setMessage(
@@ -70,11 +72,14 @@ function CheckoutContent() {
           .select("id, name, description, image_url, price, lifetime, monthly")
           .eq("id", productId)
           .single(),
+
         supabase
           .from("payment_settings")
           .select("*")
           .eq("is_active", true),
       ]);
+
+      if (!mounted) return;
 
       if (productResult.error || !productResult.data) {
         setMessage("Hindi makita ang product. Pakisubukang muli.");
@@ -97,7 +102,11 @@ function CheckoutContent() {
     }
 
     loadCheckout();
-  }, [productId]);
+
+    return () => {
+      mounted = false;
+    };
+  }, [productId, supabase]);
 
   const lifetimePrice = Number(product?.lifetime || product?.price || 0);
   const monthlyPrice = Number(product?.monthly || 0);
@@ -117,6 +126,8 @@ function CheckoutContent() {
     e.preventDefault();
     setMessage("");
 
+    if (submitting) return;
+
     if (!product) {
       setMessage("Product information is missing.");
       return;
@@ -127,7 +138,9 @@ function CheckoutContent() {
       return;
     }
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) {
+    if (
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+    ) {
       setMessage("Please enter a valid email address.");
       return;
     }
@@ -159,53 +172,29 @@ function CheckoutContent() {
       return;
     }
 
-    if (proofFile.size > MAX_FILE_SIZE) {
-      setMessage("Maximum file size ay 5MB.");
+    if (proofFile.size <= 0 || proofFile.size > MAX_FILE_SIZE) {
+      setMessage("Payment screenshot must be 5MB or smaller.");
       return;
     }
 
     setSubmitting(true);
 
     try {
-      const safeFileName = proofFile.name.replace(
-        /[^a-zA-Z0-9._-]/g,
-        "_"
-      );
+      const formData = new FormData();
 
-      const filePath = `${crypto.randomUUID()}-${safeFileName}`;
+      formData.append("customer_name", customerName.trim());
+      formData.append("customer_email", customerEmail.trim());
+      formData.append("product_id", product.id);
+      formData.append("product_name", product.name);
+      formData.append("selected_plan", plan);
+      formData.append("amount", String(selectedAmount));
+      formData.append("payment_method", paymentMethod);
+      formData.append("payment_reference", reference.trim());
+      formData.append("proof_file", proofFile);
 
-      // Upload payment screenshot.
-      const { error: uploadError } = await supabase.storage
-        .from("payment-proofs")
-        .upload(filePath, proofFile, {
-          contentType: proofFile.type,
-          upsert: false,
-        });
-
-      if (uploadError) {
-        throw new Error(
-          "Payment screenshot upload failed: " + uploadError.message
-        );
-      }
-
-      // Create order through secure server API.
-      // Admin Gmail notification is handled inside this API.
       const orderResponse = await fetch("/api/create-order", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          customer_name: customerName.trim(),
-          customer_email: customerEmail.trim(),
-          product_id: product.id,
-          product_name: product.name,
-          selected_plan: plan,
-          amount: selectedAmount,
-          payment_method: paymentMethod,
-          payment_reference: reference.trim(),
-          proof_url: filePath,
-        }),
+        body: formData,
       });
 
       const orderResult = await orderResponse.json();
@@ -216,9 +205,11 @@ function CheckoutContent() {
         );
       }
 
-      const newTrackingCode = orderResult.tracking_code;
+      if (!orderResult.tracking_code) {
+        throw new Error("Order submitted, but tracking code was not returned.");
+      }
 
-      setTrackingCode(newTrackingCode);
+      setTrackingCode(orderResult.tracking_code);
       setSuccess(true);
       setCustomerName("");
       setCustomerEmail("");
@@ -271,7 +262,9 @@ function CheckoutContent() {
 
             <button
               type="button"
-              onClick={() => navigator.clipboard.writeText(trackingCode)}
+              onClick={() => {
+                void navigator.clipboard.writeText(trackingCode);
+              }}
               className="mt-4 rounded-lg bg-white border border-emerald-300 px-4 py-2 text-sm font-bold text-emerald-900 hover:bg-emerald-100"
             >
               Copy Tracking Code
@@ -295,7 +288,10 @@ function CheckoutContent() {
           </a>
 
           <button
-            onClick={() => (window.location.href = "/")}
+            type="button"
+            onClick={() => {
+              window.location.href = "/";
+            }}
             className="mt-3 w-full rounded-xl border border-emerald-900 px-5 py-3 font-bold text-emerald-950 hover:bg-emerald-50"
           >
             Back to Home
@@ -312,7 +308,9 @@ function CheckoutContent() {
           <h1 className="text-2xl font-black text-emerald-950">
             Checkout Unavailable
           </h1>
+
           <p className="text-gray-600 mt-3">{message}</p>
+
           <a
             href="/"
             className="inline-block mt-5 text-emerald-800 font-bold"
@@ -335,9 +333,11 @@ function CheckoutContent() {
           <p className="text-sm font-bold text-emerald-700">
             ADCREATIVEPH
           </p>
+
           <h1 className="text-3xl md:text-4xl font-black text-emerald-950 mt-2">
             Secure Checkout
           </h1>
+
           <p className="text-gray-500 mt-2">
             Complete your details and submit your payment proof.
           </p>
@@ -374,14 +374,17 @@ function CheckoutContent() {
                     <span className="block font-bold text-gray-800">
                       Lifetime Access
                     </span>
+
                     <span className="text-sm text-gray-500">
                       One-time payment
                     </span>
                   </span>
+
                   <span className="text-right">
                     <span className="block font-black text-emerald-800">
                       ₱{lifetimePrice.toLocaleString("en-PH")}
                     </span>
+
                     <input
                       type="radio"
                       name="plan"
@@ -399,14 +402,17 @@ function CheckoutContent() {
                     <span className="block font-bold text-gray-800">
                       Monthly Access
                     </span>
+
                     <span className="text-sm text-gray-500">
                       Monthly payment
                     </span>
                   </span>
+
                   <span className="text-right">
                     <span className="block font-black text-emerald-800">
                       ₱{monthlyPrice.toLocaleString("en-PH")}
                     </span>
+
                     <input
                       type="radio"
                       name="plan"
@@ -423,6 +429,7 @@ function CheckoutContent() {
               <span className="font-bold text-emerald-950">
                 Total Amount
               </span>
+
               <span className="text-2xl font-black text-emerald-900">
                 ₱{selectedAmount.toLocaleString("en-PH")}
               </span>
@@ -439,8 +446,10 @@ function CheckoutContent() {
                 <label className="block text-sm font-bold text-gray-700 mb-2">
                   Full Name
                 </label>
+
                 <input
                   required
+                  maxLength={150}
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                   placeholder="Enter your full name"
@@ -452,9 +461,11 @@ function CheckoutContent() {
                 <label className="block text-sm font-bold text-gray-700 mb-2">
                   Email Address
                 </label>
+
                 <input
                   required
                   type="email"
+                  maxLength={254}
                   value={customerEmail}
                   onChange={(e) => setCustomerEmail(e.target.value)}
                   placeholder="Enter your email"
@@ -506,11 +517,13 @@ function CheckoutContent() {
                           Scan this{" "}
                           {selectedPayment.payment_method.toUpperCase()} QR Code
                         </p>
+
                         <img
                           src={selectedPayment.qr_code_url}
                           alt={`${selectedPayment.payment_method.toUpperCase()} Payment QR Code`}
                           className="mx-auto w-full max-w-xs rounded-lg object-contain"
                         />
+
                         <p className="mt-3 text-xs text-gray-500">
                           I-scan ang QR code gamit ang iyong payment app.
                         </p>
@@ -524,6 +537,7 @@ function CheckoutContent() {
                     <p className="mt-4 text-sm text-gray-600">
                       Account Name
                     </p>
+
                     <p className="font-bold text-gray-900">
                       {selectedPayment.account_name || "Not yet provided"}
                     </p>
@@ -531,6 +545,7 @@ function CheckoutContent() {
                     <p className="mt-3 text-sm text-gray-600">
                       Account Number
                     </p>
+
                     <p className="font-black text-xl text-emerald-900">
                       {selectedPayment.account_number || "Not yet provided"}
                     </p>
@@ -556,8 +571,10 @@ function CheckoutContent() {
                 <label className="block text-sm font-bold text-gray-700 mb-2">
                   Payment Reference Number
                 </label>
+
                 <input
                   required
+                  maxLength={150}
                   value={reference}
                   onChange={(e) => setReference(e.target.value)}
                   placeholder="Enter transaction reference number"
@@ -569,6 +586,7 @@ function CheckoutContent() {
                 <label className="block text-sm font-bold text-gray-700 mb-2">
                   Upload Payment Screenshot (Max 5MB)
                 </label>
+
                 <input
                   required
                   type="file"
@@ -578,6 +596,7 @@ function CheckoutContent() {
                   }
                   className="w-full rounded-xl border border-gray-200 p-3 text-sm"
                 />
+
                 {proofFile && (
                   <p className="text-sm text-emerald-800 mt-2">
                     Selected: {proofFile.name}

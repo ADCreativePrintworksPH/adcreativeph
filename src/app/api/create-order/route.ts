@@ -4,7 +4,10 @@ import { createClient } from "@supabase/supabase-js";
 import { createClient as createServerClient } from "@/Lib/supabase/server";
 import nodemailer from "nodemailer";
 
-function escapeHtml(value: string) {
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_REQUEST_SIZE = 6 * 1024 * 1024;
+
+function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
     const entities: Record<string, string> = {
       "&": "&amp;",
@@ -18,120 +21,354 @@ function escapeHtml(value: string) {
   });
 }
 
+function detectImageType(
+  bytes: Uint8Array
+): { mimeType: string; extension: string } | null {
+  // JPEG
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
+    return { mimeType: "image/jpeg", extension: "jpg" };
+  }
+
+  // PNG
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { mimeType: "image/png", extension: "png" };
+  }
+
+  // WEBP
+  if (
+    bytes.length >= 12 &&
+    String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
+    String.fromCharCode(...bytes.slice(8, 12)) === "WEBP"
+  ) {
+    return { mimeType: "image/webp", extension: "webp" };
+  }
+
+  return null;
+}
+
+function getFormString(formData: FormData, key: string): string {
+  const value = formData.get(key);
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function readRequestBodyWithLimit(
+  request: Request,
+  maxBytes: number
+): Promise<Uint8Array | null> {
+  if (!request.body) {
+    return new Uint8Array(0);
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) break;
+
+      totalBytes += value.byteLength;
+
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const result = new Uint8Array(totalBytes);
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return result;
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    // Check Content-Length when available.
+    const contentLengthHeader = request.headers.get("content-length");
+    const contentLength = contentLengthHeader
+      ? Number(contentLengthHeader)
+      : 0;
 
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
+    if (
+      contentLengthHeader &&
+      (!Number.isFinite(contentLength) || contentLength < 0)
+    ) {
       return NextResponse.json(
-        { success: false, error: "Invalid request." },
+        { success: false, error: "Invalid request size." },
         { status: 400 }
       );
     }
 
-    const {
-      customer_name,
-      customer_email,
-      product_id,
-      product_name,
-      selected_plan,
-      amount,
-      payment_method,
-      payment_reference,
-      proof_url,
-    } = body;
+    if (contentLength > MAX_REQUEST_SIZE) {
+      return NextResponse.json(
+        { success: false, error: "Request is too large." },
+        { status: 413 }
+      );
+    }
 
-    if (
-      typeof customer_name !== "string" ||
-      typeof customer_email !== "string" ||
-      typeof product_name !== "string" ||
-      typeof payment_reference !== "string" ||
-      typeof proof_url !== "string" ||
-      !customer_name.trim() ||
-      !customer_email.trim() ||
-      !product_id ||
-      !product_name.trim() ||
-      !selected_plan ||
-      !payment_method ||
-      !payment_reference.trim() ||
-      !Number.isFinite(Number(amount)) ||
-      Number(amount) <= 0
-    ) {
+    // Enforce actual request body size.
+    const requestBody = await readRequestBodyWithLimit(
+      request,
+      MAX_REQUEST_SIZE
+    );
+
+    if (requestBody === null) {
+      return NextResponse.json(
+        { success: false, error: "Request is too large." },
+        { status: 413 }
+      );
+    }
+
+    // Convert Uint8Array to a guaranteed ArrayBuffer.
+    const requestBodyArrayBuffer = new ArrayBuffer(
+      requestBody.byteLength
+    );
+
+    new Uint8Array(requestBodyArrayBuffer).set(requestBody);
+
+    // Reconstruct request for multipart parsing.
+    const headers = new Headers(request.headers);
+
+    headers.delete("content-length");
+    headers.delete("transfer-encoding");
+    headers.delete("host");
+
+    const boundedRequest = new Request(request.url, {
+      method: "POST",
+      headers,
+      body: requestBodyArrayBuffer,
+    });
+
+    let formData: FormData;
+
+    try {
+      formData = await boundedRequest.formData();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: "Invalid form data." },
+        { status: 400 }
+      );
+    }
+
+    const customer_name = getFormString(formData, "customer_name");
+    const customer_email = getFormString(
+      formData,
+      "customer_email"
+    ).toLowerCase();
+
+    const product_id = getFormString(formData, "product_id");
+    const product_name = getFormString(formData, "product_name");
+    const selected_plan = getFormString(formData, "selected_plan");
+    const amount = getFormString(formData, "amount");
+    const payment_method = getFormString(formData, "payment_method");
+    const payment_reference = getFormString(
+      formData,
+      "payment_reference"
+    );
+
+    const proofEntry = formData.get("proof_file");
+
+    if (!(proofEntry instanceof File)) {
       return NextResponse.json(
         {
           success: false,
-          error: "Please complete all required order details.",
+          error: "Please upload your payment screenshot.",
         },
         { status: 400 }
       );
     }
 
+    const proofFile = proofEntry;
+
+    // Validate required fields.
+    if (
+      !customer_name ||
+      !customer_email ||
+      !product_id ||
+      !product_name ||
+      !selected_plan ||
+      !amount ||
+      !payment_method ||
+      !payment_reference
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Please complete all required fields.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Validate field lengths.
     if (
       customer_name.length > 150 ||
       customer_email.length > 254 ||
+      product_id.length > 100 ||
       product_name.length > 200 ||
+      amount.length > 30 ||
       payment_reference.length > 150
     ) {
       return NextResponse.json(
-        { success: false, error: "Some information is too long." },
+        {
+          success: false,
+          error: "One or more fields are too long.",
+        },
         { status: 400 }
       );
     }
+
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!emailPattern.test(customer_email)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Please enter a valid email address.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!["lifetime", "monthly"].includes(selected_plan)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Invalid subscription plan.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!["gcash", "maya"].includes(payment_method)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Invalid payment method.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const submittedAmount = Number(amount);
 
     if (
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer_email.trim()) ||
-      !["gcash", "maya"].includes(payment_method) ||
-      !["lifetime", "monthly"].includes(selected_plan) ||
-      typeof product_id !== "string"
+      !Number.isFinite(submittedAmount) ||
+      submittedAmount <= 0
     ) {
       return NextResponse.json(
-        { success: false, error: "Invalid order information." },
+        {
+          success: false,
+          error: "Invalid payment amount.",
+        },
         { status: 400 }
       );
     }
 
-    // Validate payment screenshot filename.
-    // Only JPEG, PNG, and WEBP are allowed.
-    if (
-      proof_url.length > 255 ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-.+\.(jpg|jpeg|png|webp)$/i.test(
-        proof_url
-      )
-    ) {
+    // Validate screenshot size.
+    if (proofFile.size <= 0 || proofFile.size > MAX_FILE_SIZE) {
       return NextResponse.json(
-        { success: false, error: "Invalid payment screenshot." },
+        {
+          success: false,
+          error: "Payment screenshot must be 5MB or smaller.",
+        },
         { status: 400 }
       );
     }
 
+    // Verify actual image signature.
+    const proofBuffer = Buffer.from(
+      await proofFile.arrayBuffer()
+    );
+
+    const detectedImage = detectImageType(proofBuffer);
+
+    if (!detectedImage) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Only valid JPG, PNG, and WEBP images are allowed.",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Check Supabase environment variables.
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     if (!supabaseUrl || !serviceRoleKey) {
+      console.error(
+        "Supabase server environment variables are missing."
+      );
+
       return NextResponse.json(
-        { success: false, error: "Server configuration is incomplete." },
+        {
+          success: false,
+          error: "Server configuration is incomplete.",
+        },
         { status: 500 }
       );
     }
 
-    // Get the authenticated customer from the server-side session.
+    // Get authenticated customer.
     // Guest checkout remains supported.
     const authSupabase = await createServerClient();
+
     const {
       data: { user },
+      error: authError,
     } = await authSupabase.auth.getUser();
+
+    if (authError) {
+      console.error(
+        "Checkout authentication error:",
+        authError
+      );
+    }
 
     const customerUserId = user?.id ?? null;
 
-    // Service-role client for secure server-side database operations.
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
+    // Server-side Supabase service-role client.
+    const supabase = createClient(
+      supabaseUrl,
+      serviceRoleKey,
+      {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+        },
+      }
+    );
 
-    // Verify product and actual price.
+    // Verify product and price from database.
     const { data: product, error: productError } = await supabase
       .from("apps")
       .select("id, name, price, lifetime, monthly")
@@ -139,8 +376,16 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (productError || !product) {
+      console.error(
+        "Checkout product lookup error:",
+        productError
+      );
+
       return NextResponse.json(
-        { success: false, error: "Product not found." },
+        {
+          success: false,
+          error: "Product not found.",
+        },
         { status: 404 }
       );
     }
@@ -151,8 +396,9 @@ export async function POST(request: NextRequest) {
         : Number(product.monthly || 0);
 
     if (
+      !Number.isFinite(actualAmount) ||
       actualAmount <= 0 ||
-      Number(amount) !== actualAmount ||
+      submittedAmount !== actualAmount ||
       product.name !== product_name
     ) {
       return NextResponse.json(
@@ -165,57 +411,83 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Verify uploaded payment screenshot exists.
-    const { data: proof, error: proofError } = await supabase.storage
+    // Generate tracking code and unique proof path.
+    const trackingCode = crypto.randomUUID();
+
+    const proofPath =
+      `${trackingCode}/${crypto.randomUUID()}.${detectedImage.extension}`;
+
+    // Upload payment screenshot to private bucket.
+    const { error: uploadError } = await supabase.storage
       .from("payment-proofs")
-      .list("", { search: proof_url, limit: 100 });
+      .upload(proofPath, proofBuffer, {
+        contentType: detectedImage.mimeType,
+        upsert: false,
+      });
 
-    const proofExists = (proof || []).some(
-      (file) => file.name === proof_url
-    );
+    if (uploadError) {
+      console.error(
+        "Payment proof upload error:",
+        uploadError
+      );
 
-    if (proofError || !proofExists) {
       return NextResponse.json(
         {
           success: false,
-          error: "Payment screenshot could not be verified.",
+          error: "Payment screenshot upload failed. Please try again.",
         },
-        { status: 400 }
+        { status: 500 }
       );
     }
 
-    const trackingCode = crypto.randomUUID();
-
-    // Save order using server-side service role.
+    // Create pending order.
     const { data: order, error: orderError } = await supabase
       .from("orders")
       .insert({
         tracking_code: trackingCode,
         user_id: customerUserId,
-        customer_name: customer_name.trim(),
-        customer_email: customer_email.trim().toLowerCase(),
+        customer_name,
+        customer_email,
         product_id: product.id,
         product_name: product.name,
         selected_plan,
         amount: actualAmount,
         payment_method,
-        payment_reference: payment_reference.trim(),
-        proof_url,
+        payment_reference,
+        proof_url: proofPath,
         status: "pending",
       })
       .select("id")
       .single();
 
     if (orderError || !order) {
-      console.error("Create order database error:", orderError);
+      console.error(
+        "Create order database error:",
+        orderError
+      );
+
+      // Remove uploaded proof if order creation fails.
+      const { error: cleanupError } = await supabase.storage
+        .from("payment-proofs")
+        .remove([proofPath]);
+
+      if (cleanupError) {
+        console.error(
+          "Payment proof cleanup error:",
+          cleanupError
+        );
+      }
 
       return NextResponse.json(
-        { success: false, error: "Unable to save your order." },
+        {
+          success: false,
+          error: "Unable to save your order.",
+        },
         { status: 500 }
       );
     }
 
-    // Send admin Gmail notification from the server.
+    // Send admin Gmail notification.
     let emailSent = false;
 
     const gmailUser = process.env.GMAIL_USER;
@@ -231,28 +503,31 @@ export async function POST(request: NextRequest) {
           },
         });
 
-        const safeName = escapeHtml(customer_name.trim());
-        const safeEmail = escapeHtml(customer_email.trim());
+        const safeName = escapeHtml(customer_name);
+        const safeEmail = escapeHtml(customer_email);
         const safeProduct = escapeHtml(product.name);
         const safePlan = escapeHtml(selected_plan);
-        const safeMethod = escapeHtml(payment_method.toUpperCase());
-        const safeReference = escapeHtml(payment_reference.trim());
+        const safeMethod = escapeHtml(
+          payment_method.toUpperCase()
+        );
+        const safeReference = escapeHtml(payment_reference);
         const safeTracking = escapeHtml(trackingCode);
 
         await transporter.sendMail({
           from: `"ADCreativePH Orders" <${gmailUser}>`,
           to: gmailUser,
           subject: `New Order Received - ${product.name}`,
+
           text: `
 A new order has been submitted.
 
-Customer: ${customer_name.trim()}
-Email: ${customer_email.trim()}
+Customer: ${customer_name}
+Email: ${customer_email}
 Product: ${product.name}
 Plan: ${selected_plan}
 Amount: PHP ${actualAmount.toLocaleString("en-PH")}
 Payment Method: ${payment_method.toUpperCase()}
-Payment Reference: ${payment_reference.trim()}
+Payment Reference: ${payment_reference}
 Tracking Code: ${trackingCode}
 Order ID: ${order.id}
 
@@ -260,21 +535,51 @@ Status: PENDING
 
 Please review this order in your Admin Dashboard.
           `,
+
           html: `
             <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:24px;color:#12352b">
               <h2 style="color:#064e3b">New Order Received!</h2>
               <p>A customer has submitted a new order on ADCreativePH.</p>
+
               <table style="width:100%;border-collapse:collapse">
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Customer</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safeName}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Email</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safeEmail}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Product</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safeProduct}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Plan</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safePlan}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Amount</b></td><td style="padding:9px;border-bottom:1px solid #ddd">₱${actualAmount.toLocaleString("en-PH")}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Payment</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safeMethod}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Reference</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safeReference}</td></tr>
-                <tr><td style="padding:9px;border-bottom:1px solid #ddd"><b>Tracking Code</b></td><td style="padding:9px;border-bottom:1px solid #ddd">${safeTracking}</td></tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Customer</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safeName}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Email</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safeEmail}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Product</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safeProduct}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Plan</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safePlan}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Amount</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">₱${actualAmount.toLocaleString("en-PH")}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Payment</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safeMethod}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Reference</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safeReference}</td>
+                </tr>
+                <tr>
+                  <td style="padding:9px;border-bottom:1px solid #ddd"><b>Tracking Code</b></td>
+                  <td style="padding:9px;border-bottom:1px solid #ddd">${safeTracking}</td>
+                </tr>
               </table>
-              <p style="margin-top:24px;color:#a16207;font-weight:bold">Order Status: PENDING</p>
+
+              <p style="margin-top:24px;color:#a16207;font-weight:bold">
+                Order Status: PENDING
+              </p>
+
               <p>Please review the order in your Admin Dashboard.</p>
             </div>
           `,
@@ -282,10 +587,15 @@ Please review this order in your Admin Dashboard.
 
         emailSent = true;
       } catch (emailError) {
-        console.error("Admin new order email error:", emailError);
+        console.error(
+          "Admin new order email error:",
+          emailError
+        );
       }
     } else {
-      console.error("Gmail environment variables are missing.");
+      console.error(
+        "Gmail environment variables are missing."
+      );
     }
 
     return NextResponse.json({
