@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/Lib/supabase/Client";
+import { Upload } from "tus-js-client";
 
 type MusicOrder = {
   id: string;
@@ -35,8 +36,15 @@ type MusicOrder = {
 };
 
 type ApiResponse = {
+  success?: boolean;
   error?: string;
+  message?: string;
   orders?: MusicOrder[];
+  token?: string;
+  path?: string;
+  endpoint?: string;
+  bucket?: string;
+  content_type?: string;
   [key: string]: unknown;
 };
 
@@ -63,12 +71,18 @@ export default function AdminMusicOrdersPage() {
   const [loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState<string | null>(null);
   const [filter, setFilter] = useState("all");
+  const [highlightedOrderId, setHighlightedOrderId] =
+    useState<string | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<
     Record<string, File | null>
   >({});
 
   const [driveUrls, setDriveUrls] = useState<Record<string, string>>({});
+
+  const [uploadProgress, setUploadProgress] = useState<
+    Record<string, number>
+  >({});
 
   const loadOrders = useCallback(async () => {
     setLoading(true);
@@ -148,6 +162,33 @@ export default function AdminMusicOrdersPage() {
     };
   }, [router, loadOrders]);
 
+  // READ ORDER ID FROM NOTIFICATION URL
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const orderId = params.get("orderId");
+
+    if (orderId) {
+      setHighlightedOrderId(orderId);
+      setFilter("all");
+    }
+  }, []);
+
+  // AUTOMATICALLY SCROLL TO THE SELECTED ORDER
+  useEffect(() => {
+    if (!highlightedOrderId || orders.length === 0) return;
+
+    const target = document.getElementById(
+      `music-order-${highlightedOrderId}`
+    );
+
+    if (target) {
+      target.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+  }, [orders, highlightedOrderId]);
+
   async function updatePayment(
     orderId: string,
     action: "approve" | "reject"
@@ -197,6 +238,8 @@ export default function AdminMusicOrdersPage() {
     }
   }
 
+  // SUPABASE TUS RESUMABLE AUDIO UPLOAD
+
   async function uploadAudio(orderId: string) {
     const file = selectedFiles[orderId];
 
@@ -205,50 +248,177 @@ export default function AdminMusicOrdersPage() {
       return;
     }
 
-    if (file.size > 49 * 1024 * 1024) {
-      alert("Maximum audio file size ay 49 MB.");
+    if (file.size <= 0 || file.size > 49 * 1024 * 1024) {
+      alert("Audio file must be greater than 0 and maximum 49 MB.");
       return;
     }
 
-    if (
-      !window.confirm(
-        "I-upload ang audio file na ito sa ADCreativePH?"
-      )
-    ) {
+    const extension = file.name.split(".").pop()?.toLowerCase();
+
+    const mimeTypes: Record<string, string> = {
+      mp3: "audio/mpeg",
+      wav: "audio/wav",
+      m4a: "audio/mp4",
+      aac: "audio/aac",
+      flac: "audio/flac",
+    };
+
+    if (!extension || !mimeTypes[extension]) {
+      alert("Unsupported audio file format.");
+      return;
+    }
+
+    if (!window.confirm("I-upload ang audio file na ito sa ADCreativePH?")) {
       return;
     }
 
     setProcessing(orderId);
+    setUploadProgress((previous) => ({
+      ...previous,
+      [orderId]: 0,
+    }));
 
     try {
-      const formData = new FormData();
+      const supabase = createClient();
 
-      formData.append("order_id", orderId);
-      formData.append("file", file);
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
 
-      const response = await fetch(
+      if (sessionError || !session?.access_token) {
+        throw new Error("Admin session expired. Mag-login ulit.");
+      }
+
+      const publishableKey =
+        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+
+      if (!publishableKey) {
+        throw new Error("Missing Supabase publishable key.");
+      }
+
+      const driveUrl = (driveUrls[orderId] || "").trim();
+
+      const prepareResponse = await fetch(
         "/api/admin/music-orders/delivery",
         {
           method: "POST",
-          body: formData,
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            action: "prepare_upload",
+            order_id: orderId,
+            file_name: file.name,
+            file_size: file.size,
+            content_type: file.type || mimeTypes[extension],
+            google_drive_url: driveUrl,
+          }),
         }
       );
 
-      const result = await readApiResponse(response);
+      const prepared = await readApiResponse(prepareResponse);
 
-      if (!response.ok) {
-        throw new Error(result.error || "Hindi na-upload ang audio.");
+      if (
+        !prepareResponse.ok ||
+        !prepared.success ||
+        typeof prepared.path !== "string" ||
+        typeof prepared.endpoint !== "string" ||
+        typeof prepared.bucket !== "string" ||
+        typeof prepared.content_type !== "string"
+      ) {
+        throw new Error(prepared.error || "Unable to prepare audio upload.");
       }
+
+      await new Promise<void>((resolve, reject) => {
+        const upload = new Upload(file, {
+          endpoint: prepared.endpoint as string,
+
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            apikey: publishableKey,
+          },
+
+          chunkSize: 6 * 1024 * 1024,
+          retryDelays: [0, 3000, 5000, 10000, 20000],
+          uploadDataDuringCreation: true,
+          removeFingerprintOnSuccess: true,
+
+          metadata: {
+            bucketName: prepared.bucket as string,
+            objectName: prepared.path as string,
+            contentType: prepared.content_type as string,
+            cacheControl: "3600",
+          },
+
+          onError(error) {
+            reject(error);
+          },
+
+          onProgress(bytesUploaded, bytesTotal) {
+            const progress = Math.min(
+              99,
+              Math.round((bytesUploaded / bytesTotal) * 100)
+            );
+
+            setUploadProgress((previous) => ({
+              ...previous,
+              [orderId]: progress,
+            }));
+          },
+
+          onSuccess() {
+            resolve();
+          },
+        });
+
+        upload.start();
+      });
+
+      const completeResponse = await fetch(
+        "/api/admin/music-orders/delivery",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify({
+            action: "complete_upload",
+            order_id: orderId,
+            path: prepared.path,
+            file_name: file.name,
+            file_size: file.size,
+            content_type: prepared.content_type,
+            google_drive_url: driveUrl,
+          }),
+        }
+      );
+
+      const completed = await readApiResponse(completeResponse);
+
+      if (!completeResponse.ok || !completed.success) {
+        throw new Error(
+          completed.error || "Unable to verify uploaded audio."
+        );
+      }
+
+      setUploadProgress((previous) => ({
+        ...previous,
+        [orderId]: 100,
+      }));
 
       setSelectedFiles((previous) => ({
         ...previous,
         [orderId]: null,
       }));
 
-      alert("Matagumpay na na-upload ang audio!");
+      alert(
+        completed.message ||
+          "Matagumpay na na-upload at na-verify ang audio!"
+      );
 
       await loadOrders();
     } catch (error) {
+      console.error("Audio upload error:", error);
+
       alert(
         error instanceof Error
           ? error.message
@@ -295,8 +465,10 @@ export default function AdminMusicOrdersPage() {
 
       const result = await readApiResponse(response);
 
-      if (!response.ok) {
-        throw new Error(result.error || "Hindi na-save ang Drive link.");
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Hindi na-save ang Drive link."
+        );
       }
 
       alert("Google Drive link saved!");
@@ -351,7 +523,7 @@ export default function AdminMusicOrdersPage() {
 
       const result = await readApiResponse(response);
 
-      if (!response.ok) {
+      if (!response.ok || !result.success) {
         throw new Error(
           result.error || "Hindi naipadala ang delivery email."
         );
@@ -478,7 +650,11 @@ export default function AdminMusicOrdersPage() {
               Paid Orders
             </p>
             <p className="mt-2 text-3xl font-black text-emerald-700">
-              {orders.filter((order) => order.payment_status === "paid").length}
+              {
+                orders.filter(
+                  (order) => order.payment_status === "paid"
+                ).length
+              }
             </p>
           </div>
         </section>
@@ -526,7 +702,12 @@ export default function AdminMusicOrdersPage() {
                 return (
                   <article
                     key={order.id}
-                    className="rounded-2xl border border-pink-100 bg-white p-5 shadow-sm sm:p-6"
+                    id={`music-order-${order.id}`}
+                    className={`rounded-2xl border p-5 shadow-sm transition-all duration-500 sm:p-6 ${
+                      highlightedOrderId === order.id
+                        ? "border-emerald-500 bg-emerald-50 ring-2 ring-emerald-300"
+                        : "border-pink-100 bg-white"
+                    }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
@@ -536,6 +717,7 @@ export default function AdminMusicOrdersPage() {
                         <p className="text-sm text-slate-500">
                           {order.customer_email}
                         </p>
+
                         {order.customer_phone && (
                           <p className="text-sm text-slate-500">
                             {order.customer_phone}
@@ -567,7 +749,10 @@ export default function AdminMusicOrdersPage() {
                           {order.package_name}
                         </p>
                         <p className="font-black text-emerald-800">
-                          ₱{Number(order.package_price).toLocaleString("en-PH")}
+                          ₱
+                          {Number(order.package_price).toLocaleString(
+                            "en-PH"
+                          )}
                         </p>
                       </div>
 
@@ -630,12 +815,18 @@ export default function AdminMusicOrdersPage() {
                       <p className="font-bold text-emerald-950">
                         Payment Information
                       </p>
+
                       <p className="mt-2 text-sm">
-                        Method: {order.payment_method?.toUpperCase() || "Not submitted"}
+                        Method:{" "}
+                        {order.payment_method?.toUpperCase() ||
+                          "Not submitted"}
                       </p>
+
                       <p className="mt-1 text-sm">
-                        Reference: {order.payment_reference || "Not submitted"}
+                        Reference:{" "}
+                        {order.payment_reference || "Not submitted"}
                       </p>
+
                       <p className="mt-1 text-xs text-slate-500">
                         Order date: {formatDate(order.created_at)}
                       </p>
@@ -672,7 +863,9 @@ export default function AdminMusicOrdersPage() {
                     {order.payment_status === "pending_verification" && (
                       <div className="mt-5 flex flex-wrap gap-3">
                         <button
-                          onClick={() => updatePayment(order.id, "approve")}
+                          onClick={() =>
+                            updatePayment(order.id, "approve")
+                          }
                           disabled={busy}
                           className="rounded-xl bg-emerald-700 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                         >
@@ -680,7 +873,9 @@ export default function AdminMusicOrdersPage() {
                         </button>
 
                         <button
-                          onClick={() => updatePayment(order.id, "reject")}
+                          onClick={() =>
+                            updatePayment(order.id, "reject")
+                          }
                           disabled={busy}
                           className="rounded-xl bg-red-600 px-5 py-3 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-50"
                         >
@@ -721,7 +916,9 @@ export default function AdminMusicOrdersPage() {
 
                           {order.audio_file_name && (
                             <p className="mt-2 text-sm text-emerald-700">
-                              <span className="font-semibold">Uploaded:</span>{" "}
+                              <span className="font-semibold">
+                                Uploaded:
+                              </span>{" "}
                               {order.audio_file_name}
                             </p>
                           )}
@@ -730,7 +927,8 @@ export default function AdminMusicOrdersPage() {
                             type="file"
                             accept=".mp3,.wav,.m4a,.aac,.flac,audio/*"
                             onChange={(event) => {
-                              const file = event.target.files?.[0] || null;
+                              const file =
+                                event.target.files?.[0] || null;
 
                               setSelectedFiles((previous) => ({
                                 ...previous,
@@ -746,17 +944,51 @@ export default function AdminMusicOrdersPage() {
 
                           {selectedFiles[order.id] && (
                             <p className="mt-2 text-sm text-slate-600">
-                              Selected: {selectedFiles[order.id]?.name}
+                              Selected:{" "}
+                              {selectedFiles[order.id]?.name}
                             </p>
                           )}
+
+                          {processing === order.id &&
+                            uploadProgress[order.id] !== undefined && (
+                              <div className="mt-4">
+                                <div className="mb-2 flex justify-between text-xs font-bold text-emerald-900">
+                                  <span>Uploading audio...</span>
+                                  <span>
+                                    {uploadProgress[order.id]}%
+                                  </span>
+                                </div>
+
+                                <div
+                                  className="h-3 w-full overflow-hidden rounded-full bg-emerald-100"
+                                  role="progressbar"
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-valuenow={
+                                    uploadProgress[order.id]
+                                  }
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                                    style={{
+                                      width: `${uploadProgress[order.id]}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            )}
 
                           <button
                             type="button"
                             onClick={() => uploadAudio(order.id)}
-                            disabled={busy || !selectedFiles[order.id]}
+                            disabled={
+                              busy || !selectedFiles[order.id]
+                            }
                             className="mt-3 rounded-xl bg-emerald-700 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {busy ? "Uploading..." : "Upload Audio to ADCreativePH"}
+                            {busy
+                              ? "Uploading..."
+                              : "Upload Audio to ADCreativePH"}
                           </button>
                         </div>
 
@@ -781,7 +1013,10 @@ export default function AdminMusicOrdersPage() {
                           <button
                             type="button"
                             onClick={() => saveDriveLink(order.id)}
-                            disabled={busy || !(driveUrls[order.id] || "").trim()}
+                            disabled={
+                              busy ||
+                              !(driveUrls[order.id] || "").trim()
+                            }
                             className="mt-3 rounded-xl border border-emerald-700 px-5 py-3 text-sm font-bold text-emerald-900 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {busy ? "Saving..." : "Save Google Drive Link"}

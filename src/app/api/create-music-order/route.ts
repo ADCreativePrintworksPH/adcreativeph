@@ -164,34 +164,85 @@ export async function POST(request: NextRequest) {
 
     const authSupabase = await createServerClient();
 
-    
-const {
-  data: { user },
-} = await authSupabase.auth.getUser();
+    const {
+      data: { user },
+      error: authError,
+    } = await authSupabase.auth.getUser();
 
-// Logged-in customers must use their account email.
-// Guest checkout remains allowed.
-if (
-  user &&
-  (!user.email ||
-    user.email.trim().toLowerCase() !== customer_email)
-) {
-  return NextResponse.json(
-    {
-      success: false,
-      error: "Please use the email address registered to your account.",
-    },
-    { status: 403 }
-  );
-}
+    if (authError) {
+      return NextResponse.json(
+        { success: false, error: "Unable to verify your account. Please try again." },
+        { status: 401 }
+      );
+    }
 
-const supabase = createClient(supabaseUrl, serviceRoleKey, {
+    // Logged-in customers must use their verified account email.
+    if (user && (!user.email || !user.email_confirmed_at)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Please verify your account email before checkout.",
+        },
+        { status: 403 }
+      );
+    }
 
+    if (
+      user &&
+      user.email?.trim().toLowerCase() !== customer_email
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Please use the email address registered to your account.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const supabase = createClient(supabaseUrl, serviceRoleKey, {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
       },
     });
+
+    // Block guest checkout when the email already has an account.
+    if (!user) {
+      const {
+        data: registeredEmail,
+        error: emailCheckError,
+      } = await supabase.rpc("is_registered_customer_email", {
+        p_email: customer_email,
+      });
+
+      if (emailCheckError) {
+        console.error(
+          "Registered email check failed:",
+          emailCheckError
+        );
+
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Unable to verify email. Please try again.",
+          },
+          { status: 500 }
+        );
+      }
+
+      if (registeredEmail === true) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "This email already has an account. Please log in before placing your order.",
+            require_login: true,
+          },
+          { status: 409 }
+        );
+      }
+    }
 
     // Save AI Music order.
     const { data: order, error: orderError } = await supabase
@@ -272,13 +323,13 @@ const supabase = createClient(supabaseUrl, serviceRoleKey, {
       const safeOrderId = escapeHtml(String(order.id));
 
       const siteUrl = (
-  process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin
-).replace(/\/+$/, "");
+        process.env.NEXT_PUBLIC_SITE_URL || request.nextUrl.origin
+      ).replace(/\/+$/, "");
 
-const paymentUrl = new URL(
-  `/music-payment?order_id=${encodeURIComponent(String(order.id))}`,
-  siteUrl
-).toString();
+      const paymentUrl = new URL(
+        `/music-payment?order_id=${encodeURIComponent(String(order.id))}`,
+        siteUrl
+      ).toString();
 
       // 1. Send new order notification to admin.
       try {

@@ -6,7 +6,16 @@ import { cookies } from "next/headers";
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const rawBody = await request.text();
+    if (new TextEncoder().encode(rawBody).byteLength > 4096) {
+      return NextResponse.json({ error: "Request is too large." }, { status: 413 });
+    }
+    let body: any;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: "Invalid request format." }, { status: 400 });
+    }
 
     const orderId =
       typeof body.order_id === "string"
@@ -234,7 +243,7 @@ export async function POST(request: NextRequest) {
       file_name:
         product.digital_file_name || product.name || "Digital Product",
       expires_in: downloadUrl ? 300 : null,
-    });
+    }, { headers: { "Cache-Control": "no-store" } });
 
   } catch (error) {
     console.error("DOWNLOAD API ERROR:", error);

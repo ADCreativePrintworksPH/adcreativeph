@@ -356,6 +356,23 @@ export async function POST(request: NextRequest) {
 
     const customerUserId = user?.id ?? null;
 
+    // Require verified account email and matching checkout email.
+    if (user) {
+      if (!user.email || !user.email_confirmed_at) {
+        return NextResponse.json(
+          { success: false, error: "Please verify your account email before checkout." },
+          { status: 403 }
+        );
+      }
+
+      if (user.email.trim().toLowerCase() !== customer_email.trim().toLowerCase()) {
+        return NextResponse.json(
+          { success: false, error: "Checkout email must match your verified account email." },
+          { status: 403 }
+        );
+      }
+    }
+
     // Server-side Supabase service-role client.
     const supabase = createClient(
       supabaseUrl,
@@ -367,6 +384,33 @@ export async function POST(request: NextRequest) {
         },
       }
     );
+        // Block guest checkout when the email already has an account.
+    if (!user) {
+      const { data: registeredEmail, error: emailCheckError } =
+        await supabase.rpc("is_registered_customer_email", {
+          p_email: customer_email,
+        });
+
+      if (emailCheckError) {
+        console.error("Registered email check failed:", emailCheckError);
+
+        return NextResponse.json(
+          { success: false, error: "Unable to verify email. Please try again." },
+          { status: 500 }
+        );
+      }
+
+      if (registeredEmail === true) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "This email already has an account. Please log in before placing your order.",
+            require_login: true,
+          },
+          { status: 409 }
+        );
+      }
+    }
 
     // Verify product and price from database.
     const { data: product, error: productError } = await supabase

@@ -3,7 +3,6 @@
 
 import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { createClient } from "@/Lib/supabase/Client";
 
 type MusicOrder = {
   id: string;
@@ -35,7 +34,7 @@ function MusicPaymentContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get("order_id") || "";
 
-  const supabase = createClient();
+
 
   const [email, setEmail] = useState("");
   const [order, setOrder] = useState<MusicOrder | null>(null);
@@ -116,99 +115,85 @@ function MusicPaymentContent() {
     }
   }
 
-  async function submitPayment(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setMessage("");
 
-    if (!order) {
-      setMessage("Please load your order first.");
-      return;
-    }
+async function submitPayment(e: React.FormEvent<HTMLFormElement>) {
+  e.preventDefault();
+  setMessage("");
 
-    if (!selectedPayment) {
-      setMessage("No active payment method is available.");
-      return;
-    }
+  if (submitting) return;
 
-    if (!reference.trim()) {
-      setMessage("Please enter your payment reference number.");
-      return;
-    }
-
-    if (!proofFile) {
-      setMessage("Please upload your payment screenshot.");
-      return;
-    }
-
-    if (!ALLOWED_IMAGE_TYPES.includes(proofFile.type)) {
-      setMessage("JPG, PNG, or WEBP images only.");
-      return;
-    }
-
-    if (proofFile.size > MAX_FILE_SIZE) {
-      setMessage("Maximum file size is 5MB.");
-      return;
-    }
-
-    setSubmitting(true);
-
-    try {
-      const safeFileName = proofFile.name.replace(
-        /[^a-zA-Z0-9._-]/g,
-        "_"
-      );
-
-      const filePath =
-        `music-orders/${order.id}/${crypto.randomUUID()}-${safeFileName}`;
-
-      // Upload the payment screenshot to the existing private bucket.
-      const { error: uploadError } = await supabase.storage
-        .from("payment-proofs")
-        .upload(filePath, proofFile, {
-          contentType: proofFile.type,
-          upsert: false,
-        });
-
-      if (uploadError) {
-        throw new Error(
-          "Payment screenshot upload failed: " + uploadError.message
-        );
-      }
-
-      // Submit payment details for server-side verification.
-      const response = await fetch("/api/music-payment", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          order_id: order.id,
-          email: email.trim(),
-          payment_method: paymentMethod,
-          payment_reference: reference.trim(),
-          proof_path: filePath,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error(
-          result.error || "Unable to submit payment proof."
-        );
-      }
-
-      setSuccess(true);
-    } catch (error) {
-      setMessage(
-        error instanceof Error
-          ? error.message
-          : "An error occurred while submitting payment."
-      );
-    } finally {
-      setSubmitting(false);
-    }
+  if (!order) {
+    setMessage("Please load your order first.");
+    return;
   }
+
+  if (!selectedPayment) {
+    setMessage("No active payment method is available.");
+    return;
+  }
+
+  if (!reference.trim()) {
+    setMessage("Please enter your payment reference number.");
+    return;
+  }
+
+  if (reference.trim().length > 150) {
+    setMessage("Payment reference must not exceed 150 characters.");
+    return;
+  }
+
+  if (!proofFile) {
+    setMessage("Please upload your payment screenshot.");
+    return;
+  }
+
+  if (!ALLOWED_IMAGE_TYPES.includes(proofFile.type)) {
+    setMessage("JPG, PNG, or WEBP images only.");
+    return;
+  }
+
+  if (proofFile.size <= 0 || proofFile.size > MAX_FILE_SIZE) {
+    setMessage("Payment screenshot must be between 1 byte and 5MB.");
+    return;
+  }
+
+  setSubmitting(true);
+
+  try {
+    const formData = new FormData();
+
+    formData.append("order_id", order.id);
+    formData.append("email", email.trim().toLowerCase());
+    formData.append("payment_method", paymentMethod);
+    formData.append("payment_reference", reference.trim());
+    formData.append("proof", proofFile);
+
+    const response = await fetch("/api/music-payment", {
+      method: "POST",
+      body: formData,
+      cache: "no-store",
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(
+        result.error || "Unable to submit payment proof."
+      );
+    }
+
+    setSuccess(true);
+  } catch (error) {
+    setMessage(
+      error instanceof Error
+        ? error.message
+        : "An error occurred while submitting payment."
+    );
+  } finally {
+    setSubmitting(false);
+  }
+}
+
 
   if (!orderId) {
     return (

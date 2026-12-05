@@ -1,57 +1,58 @@
 
 import { NextResponse } from "next/server";
-import { createServerClient } from "@supabase/ssr";
+import { createClient as createServerClient } from "@/Lib/supabase/server";
 import { createClient } from "@supabase/supabase-js";
-import { cookies } from "next/headers";
 
 export async function POST() {
   try {
-    const cookieStore = await cookies();
-
-    const authClient = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
-      {
-        cookies: {
-          getAll() {
-            return cookieStore.getAll();
-          },
-          setAll(cookiesToSet) {
-            try {
-              cookiesToSet.forEach(({ name, value, options }) => {
-                cookieStore.set(name, value, options);
-              });
-            } catch {}
-          },
-        },
-      }
-    );
+    const authSupabase = await createServerClient();
 
     const {
       data: { user },
       error: authError,
-    } = await authClient.auth.getUser();
+    } = await authSupabase.auth.getUser();
 
-    if (authError || !user || !user.email) {
+    if (authError || !user) {
       return NextResponse.json(
-        { success: false, error: "Please log in first." },
+        {
+          success: false,
+          error: "Authentication required.",
+        },
         { status: 401 }
       );
     }
 
-    if (!user.email_confirmed_at) {
+    if (!user.email || !user.email_confirmed_at) {
       return NextResponse.json(
         {
           success: false,
-          error: "Please confirm your email before linking orders.",
+          error: "Please verify your email first.",
         },
         { status: 403 }
       );
     }
 
+    const serviceRoleKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    const supabaseUrl =
+      process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+    if (!serviceRoleKey || !supabaseUrl) {
+      console.error("Missing Supabase server configuration.");
+
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Server configuration error.",
+        },
+        { status: 500 }
+      );
+    }
+
     const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      supabaseUrl,
+      serviceRoleKey,
       {
         auth: {
           autoRefreshToken: false,
@@ -60,32 +61,38 @@ export async function POST() {
       }
     );
 
-    const { data, error } = await supabase
-      .from("orders")
-      .update({ user_id: user.id })
-      .ilike("customer_email", user.email)
-      .is("user_id", null)
-      .select("id");
+    const { data, error } = await supabase.rpc(
+      "link_verified_guest_orders",
+      {
+        p_user_id: user.id,
+        p_email: user.email,
+      }
+    );
 
     if (error) {
-      console.error("LINK CUSTOMER ORDERS ERROR:", error);
+      console.error("Guest order linking failed:", error);
 
       return NextResponse.json(
-        { success: false, error: "Unable to link existing orders." },
+        {
+          success: false,
+          error: "Unable to link guest orders.",
+        },
         { status: 500 }
       );
     }
 
     return NextResponse.json({
       success: true,
-      linked_count: data?.length || 0,
-      message: `${data?.length || 0} existing order(s) linked to your account.`,
+      result: data,
     });
   } catch (error) {
-    console.error("LINK CUSTOMER ORDERS ERROR:", error);
+    console.error("Link customer orders error:", error);
 
     return NextResponse.json(
-      { success: false, error: "Server error while linking orders." },
+      {
+        success: false,
+        error: "Internal server error.",
+      },
       { status: 500 }
     );
   }

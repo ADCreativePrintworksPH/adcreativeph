@@ -8,7 +8,7 @@ type Order = {
   product_name: string;
   selected_plan: string;
   amount: number;
-  order_status: string;
+  status: string;
   created_at: string;
   paid_at: string | null;
 };
@@ -52,9 +52,9 @@ export default function TrackOrderPage() {
   }
 
   const statusColor =
-    order?.order_status === "paid"
+    order?.status === "paid"
       ? "bg-green-100 text-green-800"
-      : order?.order_status === "rejected"
+      : order?.status === "rejected"
       ? "bg-red-100 text-red-700"
       : "bg-yellow-100 text-yellow-800";
 
@@ -132,7 +132,7 @@ export default function TrackOrderPage() {
                 <span
                   className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${statusColor}`}
                 >
-                  {order.order_status}
+                  {order.status}
                 </span>
               </div>
 
@@ -178,11 +178,11 @@ export default function TrackOrderPage() {
               </div>
 
               <div className="mt-5 rounded-xl bg-gray-50 p-4 text-sm text-gray-600">
-                {order.order_status === "pending" &&
+                {order.status === "pending" &&
                   "Your payment is waiting for admin verification."}
-                {order.order_status === "paid" &&
+                {order.status === "paid" &&
                   "Your payment has been approved. Thank you for your purchase!"}
-                {order.order_status === "rejected" &&
+                {order.status === "rejected" &&
                   "Your payment was rejected. Please contact our support team."}
               </div>
             </div>

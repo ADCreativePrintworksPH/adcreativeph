@@ -172,14 +172,31 @@ export default function AdminPage() {
   }
 
   async function openNotification(notification: AdminNotification) {
-    if (!notification.is_read) {
-      await markAsRead(notification.id);
-    }
-
     setShowNotifications(false);
 
-    if (notification.order_id) {
+    // AI Music notification
+    if (notification.type === "new_music_order") {
+      const match = notification.message.match(
+        /Order ID:\s*([0-9a-f-]{36})/i
+      );
+
+      const orderId = notification.order_id || match?.[1];
+
+      if (orderId) {
+        router.push(
+          `/admin/music-orders?orderId=${encodeURIComponent(orderId)}`
+        );
+      } else {
+        router.push("/admin/music-orders");
+      }
+    } else if (notification.order_id) {
+      // Regular digital product order
       router.push("/admin/orders");
+    }
+
+    // Mark notification as read
+    if (!notification.is_read) {
+      void markAsRead(notification.id);
     }
   }
 
@@ -313,9 +330,9 @@ export default function AdminPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Notification Bell */}
             <div className="relative">
               <button
+                type="button"
                 onClick={() =>
                   setShowNotifications((previous) => !previous)
                 }
@@ -344,6 +361,7 @@ export default function AdminPage() {
                     </div>
 
                     <button
+                      type="button"
                       onClick={markAllAsRead}
                       disabled={unreadCount === 0}
                       className="text-xs font-bold text-emerald-800 hover:underline disabled:cursor-not-allowed disabled:opacity-40"
@@ -367,6 +385,7 @@ export default function AdminPage() {
                       notifications.map((notification) => (
                         <button
                           key={notification.id}
+                          type="button"
                           onClick={() => openNotification(notification)}
                           className={`w-full border-b border-slate-100 p-4 text-left transition hover:bg-emerald-50 ${
                             !notification.is_read
@@ -378,9 +397,11 @@ export default function AdminPage() {
                             <span className="text-2xl">
                               {notification.type === "new_order"
                                 ? "🛒"
-                                : notification.type === "order_approved"
-                                  ? "✅"
-                                  : "🔔"}
+                                : notification.type === "new_music_order"
+                                  ? "🎵"
+                                  : notification.type === "order_approved"
+                                    ? "✅"
+                                    : "🔔"}
                             </span>
 
                             <div className="min-w-0 flex-1">
@@ -412,6 +433,7 @@ export default function AdminPage() {
 
                   <div className="border-t border-slate-100 p-3">
                     <button
+                      type="button"
                       onClick={() => {
                         setShowNotifications(false);
                         router.push("/admin/orders");
@@ -426,6 +448,7 @@ export default function AdminPage() {
             </div>
 
             <button
+              type="button"
               onClick={handleLogout}
               className="rounded-xl bg-red-600 px-5 py-3 font-semibold text-white hover:bg-red-700"
             >
@@ -463,6 +486,7 @@ export default function AdminPage() {
                 {section.links.map((link) => (
                   <button
                     key={link.path}
+                    type="button"
                     onClick={() => router.push(link.path)}
                     className="w-full rounded-xl bg-emerald-950 px-4 py-3 text-left text-sm font-bold text-white transition hover:bg-emerald-800"
                   >

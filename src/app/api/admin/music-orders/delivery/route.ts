@@ -20,9 +20,7 @@ async function verifyAdmin() {
     error: userError,
   } = await supabase.auth.getUser();
 
-  if (userError || !user) {
-    return false;
-  }
+  if (userError || !user) return false;
 
   const { data: isAdmin, error: adminError } =
     await supabase.rpc("is_admin");
@@ -51,9 +49,7 @@ function jsonError(message: string, status = 400) {
     { success: false, error: message },
     {
       status,
-      headers: {
-        "Cache-Control": "no-store",
-      },
+      headers: { "Cache-Control": "no-store" },
     }
   );
 }
@@ -79,10 +75,8 @@ function isValidDriveUrl(value: string) {
       url.protocol === "https:" &&
       !url.username &&
       !url.password &&
-      (
-        url.hostname === "drive.google.com" ||
-        url.hostname === "docs.google.com"
-      )
+      (url.hostname === "drive.google.com" ||
+        url.hostname === "docs.google.com")
     );
   } catch {
     return false;
@@ -121,7 +115,6 @@ function hasValidAudioSignature(
 ): boolean {
   switch (extension) {
     case "mp3": {
-      // MP3 may begin with an ID3 metadata header.
       if (
         buffer.length >= 10 &&
         buffer.subarray(0, 3).toString("ascii") === "ID3"
@@ -141,7 +134,6 @@ function hasValidAudioSignature(
         );
       }
 
-      // MP3 without an ID3 header.
       return (
         buffer.length >= 2 &&
         buffer[0] === 0xff &&
@@ -152,10 +144,8 @@ function hasValidAudioSignature(
     case "wav":
       return (
         buffer.length >= 12 &&
-        (
-          buffer.subarray(0, 4).toString("ascii") === "RIFF" ||
-          buffer.subarray(0, 4).toString("ascii") === "RF64"
-        ) &&
+        (buffer.subarray(0, 4).toString("ascii") === "RIFF" ||
+          buffer.subarray(0, 4).toString("ascii") === "RF64") &&
         buffer.subarray(8, 12).toString("ascii") === "WAVE"
       );
 
@@ -166,7 +156,6 @@ function hasValidAudioSignature(
       );
 
     case "aac":
-      // AAC ADTS frame.
       return (
         buffer.length >= 2 &&
         buffer[0] === 0xff &&
@@ -184,24 +173,501 @@ function hasValidAudioSignature(
   }
 }
 
+// CLEANUP UPLOADED AUDIO
+async function removeUploadedAudio(
+  supabase: any,
+  filePath: string
+) {
+  const { error } = await supabase.storage
+    .from(BUCKET)
+    .remove([filePath]);
+
+  if (error) {
+    console.error("Uploaded audio cleanup error:", error);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     // VERIFY ADMIN
     const authorized = await verifyAdmin();
 
     if (!authorized) {
-      return jsonError(
-        "Unauthorized. Admin access required.",
-        401
-      );
+      return jsonError("Unauthorized. Admin access required.", 401);
     }
 
     const supabase = getAdminClient();
     const contentType = request.headers.get("content-type") || "";
 
-    // UPLOAD AUDIO
+    // TUS RESUMABLE UPLOAD ACTIONS
+    if (contentType.toLowerCase().includes("application/json")) {
+      const parsedBody = await request.clone().json().catch(() => null);
+
+      // PREPARE TUS UPLOAD
+      if (
+        parsedBody &&
+        typeof parsedBody === "object" &&
+        !Array.isArray(parsedBody) &&
+        parsedBody.action === "prepare_upload"
+      ) {
+        const orderId =
+          typeof parsedBody.order_id === "string"
+            ? parsedBody.order_id.trim()
+            : "";
+
+        const originalName =
+          typeof parsedBody.file_name === "string"
+            ? parsedBody.file_name.trim()
+            : "";
+
+        const fileSize = parsedBody.file_size;
+
+        const requestedType =
+          typeof parsedBody.content_type === "string"
+            ? parsedBody.content_type
+            : "";
+
+        const driveUrl =
+          typeof parsedBody.google_drive_url === "string"
+            ? parsedBody.google_drive_url.trim()
+            : "";
+
+        if (!isValidUuid(orderId)) {
+          return jsonError("Invalid music order ID.");
+        }
+
+        if (
+          !originalName ||
+          originalName.length > 255 ||
+          /[\\/]/.test(originalName)
+        ) {
+          return jsonError("Invalid audio file name.");
+        }
+
+        if (
+          !Number.isInteger(fileSize) ||
+          fileSize <= 0 ||
+          fileSize > MAX_FILE_SIZE
+        ) {
+          return jsonError(
+            "Audio file must be larger than 0 and no more than 49 MB."
+          );
+        }
+
+        const extension =
+          originalName.split(".").pop()?.toLowerCase() || "";
+
+        if (!ALLOWED_EXTENSIONS.includes(extension)) {
+          return jsonError(
+            "Allowed audio formats: MP3, WAV, M4A, AAC, and FLAC."
+          );
+        }
+
+        const allowedTypes = [
+          "audio/mpeg",
+          "audio/mp3",
+          "audio/wav",
+          "audio/x-wav",
+          "audio/mp4",
+          "audio/x-m4a",
+          "audio/aac",
+          "audio/flac",
+          "application/octet-stream",
+        ];
+
+        if (requestedType && !allowedTypes.includes(requestedType)) {
+          return jsonError("Unsupported audio content type.");
+        }
+
+        if (driveUrl.length > 2048) {
+          return jsonError("Google Drive URL is too long.");
+        }
+
+        if (driveUrl && !isValidDriveUrl(driveUrl)) {
+          return jsonError(
+            "Please enter a valid Google Drive or Google Docs HTTPS link."
+          );
+        }
+
+        const { data: order, error: orderError } = await supabase
+          .from("music_orders")
+          .select("id, payment_status")
+          .eq("id", orderId)
+          .maybeSingle();
+
+        if (orderError) {
+          console.error("Music order lookup error:", orderError);
+          return jsonError("Unable to verify the music order.", 500);
+        }
+
+        if (!order) {
+          return jsonError("Music order not found.", 404);
+        }
+
+        if (order.payment_status !== "paid") {
+          return jsonError(
+            "Approve the customer's payment before uploading the final audio."
+          );
+        }
+
+        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+
+        if (!supabaseUrl) {
+          return jsonError("Supabase URL is missing.", 500);
+        }
+
+        const projectRef = new URL(supabaseUrl).hostname.split(".")[0];
+
+        if (!projectRef) {
+          return jsonError("Invalid Supabase project URL.", 500);
+        }
+
+        const safeName = originalName
+          .replace(/[^a-zA-Z0-9._-]/g, "_")
+          .slice(-100);
+
+        const filePath =
+          `music-orders/${orderId}/${randomUUID()}-${safeName}`;
+
+        const { data: signedUpload, error: signedError } =
+          await supabase.storage
+            .from(BUCKET)
+            .createSignedUploadUrl(filePath);
+
+        if (signedError || !signedUpload?.token) {
+          console.error("TUS signed upload creation error:", signedError);
+          return jsonError("Unable to prepare the audio upload.", 500);
+        }
+
+        // SAFE TUS TOKEN DIAGNOSTICS
+        // NEVER LOG THE ACTUAL TOKEN OR SECRET KEY
+        const tokenParts = signedUpload.token.split(".");
+
+        let tokenClaims: Record<string, unknown> = {};
+        let tokenHeader: Record<string, unknown> = {};
+
+        try {
+          if (tokenParts.length === 3) {
+            tokenHeader = JSON.parse(
+              Buffer.from(tokenParts[0], "base64url").toString("utf8")
+            );
+
+            tokenClaims = JSON.parse(
+              Buffer.from(tokenParts[1], "base64url").toString("utf8")
+            );
+          }
+        } catch {
+          console.error(
+            "[TUS TOKEN CHECK] Unable to decode token."
+          );
+        }
+
+        console.log("[TUS TOKEN CHECK]", {
+          tokenType: typeof signedUpload.token,
+          tokenLength: signedUpload.token.length,
+          tokenSegments: tokenParts.length,
+          algorithm: tokenHeader.alg,
+          tokenClaimNames: Object.keys(tokenClaims),
+          issuer: tokenClaims.iss,
+          projectRef: tokenClaims.ref,
+          expiresAt: tokenClaims.exp,
+          projectHost: new URL(supabaseUrl).hostname,
+          storageHost: `${projectRef}.storage.supabase.co`,
+        });
+
+        return NextResponse.json(
+          {
+            success: true,
+            token: signedUpload.token,
+            path: filePath,
+            endpoint: `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`,
+            bucket: BUCKET,
+            content_type: getContentType(extension),
+            file_size: fileSize,
+            file_name: originalName,
+            google_drive_url: driveUrl,
+          },
+          {
+            headers: { "Cache-Control": "no-store" },
+          }
+        );
+      }
+
+      // COMPLETE AND VERIFY TUS UPLOAD
+      if (
+        parsedBody &&
+        typeof parsedBody === "object" &&
+        !Array.isArray(parsedBody) &&
+        parsedBody.action === "complete_upload"
+      ) {
+        const orderId =
+          typeof parsedBody.order_id === "string"
+            ? parsedBody.order_id.trim()
+            : "";
+
+        const filePath =
+          typeof parsedBody.path === "string"
+            ? parsedBody.path.trim()
+            : "";
+
+        const originalName =
+          typeof parsedBody.file_name === "string"
+            ? parsedBody.file_name.trim()
+            : "";
+
+        const fileSize = parsedBody.file_size;
+
+        const requestedType =
+          typeof parsedBody.content_type === "string"
+            ? parsedBody.content_type
+            : "";
+
+        const driveUrl =
+          typeof parsedBody.google_drive_url === "string"
+            ? parsedBody.google_drive_url.trim()
+            : "";
+
+        if (!isValidUuid(orderId)) {
+          return jsonError("Invalid music order ID.");
+        }
+
+        const prefix = `music-orders/${orderId}/`;
+
+        if (
+          !filePath.startsWith(prefix) ||
+          filePath.length > 512 ||
+          filePath.includes("..") ||
+          filePath.includes("\\")
+        ) {
+          return jsonError("Invalid audio upload path.");
+        }
+
+        if (
+          !originalName ||
+          originalName.length > 255 ||
+          /[\\/]/.test(originalName)
+        ) {
+          return jsonError("Invalid audio file name.");
+        }
+
+        if (
+          !Number.isInteger(fileSize) ||
+          fileSize <= 0 ||
+          fileSize > MAX_FILE_SIZE
+        ) {
+          return jsonError("Invalid audio file size.");
+        }
+
+        if (driveUrl.length > 2048) {
+          return jsonError("Google Drive URL is too long.");
+        }
+
+        if (driveUrl && !isValidDriveUrl(driveUrl)) {
+          return jsonError("Invalid Google Drive URL.");
+        }
+
+        const extension =
+          originalName.split(".").pop()?.toLowerCase() || "";
+
+        if (!ALLOWED_EXTENSIONS.includes(extension)) {
+          return jsonError("Unsupported audio format.");
+        }
+
+        const expectedType = getContentType(extension);
+
+        if (requestedType !== expectedType) {
+          return jsonError(
+            "Audio content type does not match the file."
+          );
+        }
+
+        const { data: order, error: orderError } = await supabase
+          .from("music_orders")
+          .select("id, payment_status")
+          .eq("id", orderId)
+          .maybeSingle();
+
+        if (orderError) {
+          console.error("Music order lookup error:", orderError);
+          return jsonError("Unable to verify the music order.", 500);
+        }
+
+        if (!order) {
+          return jsonError("Music order not found.", 404);
+        }
+
+        if (order.payment_status !== "paid") {
+          return jsonError(
+            "The order must be paid before delivery."
+          );
+        }
+
+        const folder = filePath.slice(0, filePath.lastIndexOf("/"));
+        const objectName = filePath.slice(filePath.lastIndexOf("/") + 1);
+
+        const { data: files, error: listError } = await supabase.storage
+          .from(BUCKET)
+          .list(folder, {
+            search: objectName,
+          });
+
+        if (listError) {
+          console.error("Audio storage lookup error:", listError);
+          return jsonError(
+            "Unable to verify the uploaded audio.",
+            500
+          );
+        }
+
+        const uploadedFile = files?.find(
+          (item) => item.name === objectName
+        );
+
+        if (!uploadedFile) {
+          return jsonError("Uploaded audio file was not found.", 404);
+        }
+
+        const actualSize = Number(uploadedFile.metadata?.size);
+
+        if (
+          !Number.isFinite(actualSize) ||
+          actualSize !== fileSize
+        ) {
+          await removeUploadedAudio(supabase, filePath);
+
+          return jsonError(
+            "Uploaded audio file size does not match."
+          );
+        }
+
+        // VERIFY AUDIO SIGNATURE USING A LIMITED RANGE REQUEST
+        let audioBuffer: Buffer;
+
+        try {
+          const { data: signedData, error: signedError } =
+            await supabase.storage
+              .from(BUCKET)
+              .createSignedUrl(filePath, 60);
+
+          if (signedError || !signedData?.signedUrl) {
+            console.error("Audio verification URL error:", signedError);
+
+            await removeUploadedAudio(supabase, filePath);
+
+            return jsonError(
+              "Unable to verify the audio content.",
+              500
+            );
+          }
+
+          const audioResponse = await fetch(signedData.signedUrl, {
+            headers: {
+              Range: "bytes=0-1048575",
+            },
+            cache: "no-store",
+          });
+
+          if (audioResponse.status !== 206) {
+            console.error(
+              "Audio range verification failed:",
+              audioResponse.status
+            );
+
+            await removeUploadedAudio(supabase, filePath);
+
+            return jsonError(
+              "Unable to safely verify the uploaded audio.",
+              500
+            );
+          }
+
+          audioBuffer = Buffer.from(
+            await audioResponse.arrayBuffer()
+          );
+
+          if (
+            audioBuffer.length === 0 ||
+            audioBuffer.length > 1024 * 1024 + 1
+          ) {
+            await removeUploadedAudio(supabase, filePath);
+
+            return jsonError(
+              "The uploaded audio verification data is invalid."
+            );
+          }
+        } catch (verificationError) {
+          console.error(
+            "Audio verification request error:",
+            verificationError
+          );
+
+          await removeUploadedAudio(supabase, filePath);
+
+          return jsonError(
+            "Unable to safely verify the uploaded audio.",
+            500
+          );
+        }
+
+        if (!hasValidAudioSignature(audioBuffer, extension)) {
+          await removeUploadedAudio(supabase, filePath);
+
+          return jsonError(
+            "The uploaded file does not match the selected audio format."
+          );
+        }
+
+        // SAVE VERIFIED AUDIO DETAILS
+        const updateData: Record<string, string> = {
+          audio_file_path: filePath,
+          audio_file_name: originalName.slice(0, 255),
+          delivery_status: "ready",
+        };
+
+        if (driveUrl) {
+          updateData.google_drive_url = driveUrl;
+        }
+
+        const {
+          data: updatedOrder,
+          error: updateError,
+        } = await supabase
+          .from("music_orders")
+          .update(updateData)
+          .eq("id", orderId)
+          .eq("payment_status", "paid")
+          .select("*")
+          .maybeSingle();
+
+        if (updateError || !updatedOrder) {
+          console.error(
+            "Music delivery database update error:",
+            updateError
+          );
+
+          await removeUploadedAudio(supabase, filePath);
+
+          return jsonError(
+            "Could not save delivery details. Please try again.",
+            500
+          );
+        }
+
+        return NextResponse.json(
+          {
+            success: true,
+            message: "Final audio uploaded and verified successfully.",
+            order: updatedOrder,
+          },
+          {
+            headers: { "Cache-Control": "no-store" },
+          }
+        );
+      }
+    }
+
+    // LEGACY MULTIPART UPLOAD
     if (contentType.toLowerCase().includes("multipart/form-data")) {
-      // Check declared request size before parsing multipart data.
       const contentLength = Number(
         request.headers.get("content-length") || 0
       );
@@ -292,7 +758,6 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // VERIFY ORDER
       const { data: order, error: orderError } = await supabase
         .from("music_orders")
         .select("id, payment_status")
@@ -314,7 +779,6 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // READ AND VERIFY ACTUAL FILE CONTENT
       const buffer = Buffer.from(
         await audioFile.arrayBuffer()
       );
@@ -332,7 +796,6 @@ export async function POST(request: NextRequest) {
       const filePath =
         `music-orders/${orderId}/${randomUUID()}-${safeName}`;
 
-      // UPLOAD TO PRIVATE STORAGE
       const { error: uploadError } = await supabase.storage
         .from(BUCKET)
         .upload(filePath, buffer, {
@@ -376,16 +839,7 @@ export async function POST(request: NextRequest) {
           updateError
         );
 
-        const { error: cleanupError } = await supabase.storage
-          .from(BUCKET)
-          .remove([filePath]);
-
-        if (cleanupError) {
-          console.error(
-            "Uploaded audio cleanup error:",
-            cleanupError
-          );
-        }
+        await removeUploadedAudio(supabase, filePath);
 
         return jsonError(
           "Could not save delivery details. Please verify the order and try again.",
@@ -400,9 +854,7 @@ export async function POST(request: NextRequest) {
           order: updatedOrder,
         },
         {
-          headers: {
-            "Cache-Control": "no-store",
-          },
+          headers: { "Cache-Control": "no-store" },
         }
       );
     }
@@ -446,7 +898,6 @@ export async function POST(request: NextRequest) {
 
     if (orderError) {
       console.error("Music order lookup error:", orderError);
-
       return jsonError("Unable to verify the music order.", 500);
     }
 
@@ -455,9 +906,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (order.payment_status !== "paid") {
-      return jsonError(
-        "Approve the customer's payment first."
-      );
+      return jsonError("Approve the customer's payment first.");
     }
 
     // SAVE GOOGLE DRIVE LINK
@@ -493,10 +942,7 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
 
       if (updateError || !updatedOrder) {
-        console.error(
-          "Google Drive update error:",
-          updateError
-        );
+        console.error("Google Drive update error:", updateError);
 
         return jsonError(
           "Could not save the Google Drive link.",
@@ -511,9 +957,7 @@ export async function POST(request: NextRequest) {
           order: updatedOrder,
         },
         {
-          headers: {
-            "Cache-Control": "no-store",
-          },
+          headers: { "Cache-Control": "no-store" },
         }
       );
     }
@@ -524,13 +968,15 @@ export async function POST(request: NextRequest) {
         return jsonError("Upload the final audio file first.");
       }
 
+      const expectedAudioPrefix = `music-orders/${orderId}/`;
+
       if (
-        !order.google_drive_url ||
-        !isValidDriveUrl(order.google_drive_url)
+        typeof order.audio_file_path !== "string" ||
+        !order.audio_file_path.startsWith(expectedAudioPrefix) ||
+        order.audio_file_path.includes("..") ||
+        order.audio_file_path.includes("\\")
       ) {
-        return jsonError(
-          "Save a valid Google Drive link first."
-        );
+        return jsonError("Invalid audio file path.", 400);
       }
 
       const emailUser = process.env.GMAIL_USER;
@@ -578,10 +1024,7 @@ export async function POST(request: NextRequest) {
         );
 
       if (signedError || !signedData?.signedUrl) {
-        console.error(
-          "Music signed URL error:",
-          signedError
-        );
+        console.error("Music signed URL error:", signedError);
 
         return jsonError(
           "Could not create the secure audio download link.",
@@ -589,11 +1032,42 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // GOOGLE DRIVE IS OPTIONAL
+      const driveUrl =
+        typeof order.google_drive_url === "string" &&
+        isValidDriveUrl(order.google_drive_url)
+          ? order.google_drive_url
+          : "";
+
       const safeCustomerName = escapeHtml(customerName);
       const safeSongTitle = escapeHtml(songTitle);
       const safePackageName = escapeHtml(packageName);
-      const safeDriveUrl = escapeHtml(order.google_drive_url);
       const safeAudioUrl = escapeHtml(signedData.signedUrl);
+
+      const safeDriveUrl = driveUrl
+        ? escapeHtml(driveUrl)
+        : "";
+
+      const driveHtml = driveUrl
+        ? `
+          <div style="padding:18px;background:#fdf2f8;border-radius:12px;margin:20px 0">
+            <h3>Option 2: Google Drive</h3>
+            <p>
+              <a href="${safeDriveUrl}">
+                Open your audio in Google Drive
+              </a>
+            </p>
+          </div>
+        `
+        : "";
+
+      const driveText = driveUrl
+        ? [
+            "",
+            "OPTION 2 - Google Drive:",
+            driveUrl,
+          ]
+        : [];
 
       const transporter = nodemailer.createTransport({
         service: "gmail",
@@ -616,40 +1090,50 @@ export async function POST(request: NextRequest) {
           "",
           "OPTION 1 - Download from ADCreativePH (link expires in 7 days):",
           signedData.signedUrl,
-          "",
-          "OPTION 2 - Google Drive:",
-          order.google_drive_url,
+          ...driveText,
           "",
           "Thank you for choosing ADCreativePH!",
         ].join("\n"),
         html: `
           <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#18352c;line-height:1.6">
             <h2 style="color:#047857">Your AI Music is Ready!</h2>
+
             <p>Hi ${safeCustomerName},</p>
-            <p>Your AI Music order has been completed. You can access your audio using either option below.</p>
+
+            <p>
+              Your AI Music order has been completed.
+              You can access your audio using the download option below.
+            </p>
+
             <p>
               <strong>Song:</strong> ${safeSongTitle}<br/>
               <strong>Package:</strong> ${safePackageName}
             </p>
+
             <div style="padding:18px;background:#ecfdf5;border-radius:12px;margin:20px 0">
               <h3>Option 1: ADCreativePH Secure Download</h3>
+
               <p>This download link is valid for 7 days.</p>
+
               <p>
-                <a href="${safeAudioUrl}" style="display:inline-block;background:#047857;color:white;padding:12px 20px;border-radius:8px;text-decoration:none">
+                <a
+                  href="${safeAudioUrl}"
+                  style="display:inline-block;background:#047857;color:white;padding:12px 20px;border-radius:8px;text-decoration:none"
+                >
                   Download Your Audio
                 </a>
               </p>
             </div>
-            <div style="padding:18px;background:#fdf2f8;border-radius:12px;margin:20px 0">
-              <h3>Option 2: Google Drive</h3>
-              <p><a href="${safeDriveUrl}">Open your audio in Google Drive</a></p>
-            </div>
-            <p>Thank you for choosing <strong>ADCreativePH</strong>!</p>
+
+            ${driveHtml}
+
+            <p>
+              Thank you for choosing <strong>ADCreativePH</strong>!
+            </p>
           </div>
         `,
       });
 
-      // UPDATE DELIVERY STATUS AFTER SUCCESSFUL EMAIL
       const {
         data: updatedOrder,
         error: updateError,
@@ -683,9 +1167,7 @@ export async function POST(request: NextRequest) {
           order: updatedOrder,
         },
         {
-          headers: {
-            "Cache-Control": "no-store",
-          },
+          headers: { "Cache-Control": "no-store" },
         }
       );
     }

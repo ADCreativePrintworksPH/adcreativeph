@@ -139,26 +139,33 @@ export default function CustomerDashboard() {
     setLastUpdated(new Date());
   }, []);
 
+  // MANUAL REFRESH
   const refreshOrders = useCallback(async () => {
     setRefreshing(true);
 
-    const supabase = createClient();
+    try {
+      const supabase = createClient();
 
-    const {
-      data: { user },
-      error,
-    } = await supabase.auth.getUser();
+      const {
+        data: { user },
+        error,
+      } = await supabase.auth.getUser();
 
-    if (error || !user) {
-      router.replace("/customer-login");
+      if (error || !user) {
+        router.replace("/customer-login");
+        return;
+      }
+
+      await loadOrders(user.id);
+    } catch (error) {
+      console.error("Refresh orders failed:", error);
+      setMessage("Unable to refresh your orders. Please try again.");
+    } finally {
       setRefreshing(false);
-      return;
     }
-
-    await loadOrders(user.id);
-    setRefreshing(false);
   }, [loadOrders, router]);
 
+  // INITIAL DASHBOARD LOAD + AUTOMATIC REFRESH
   useEffect(() => {
     let mounted = true;
     let interval: ReturnType<typeof setInterval> | undefined;
@@ -183,33 +190,33 @@ export default function CustomerDashboard() {
         user.user_metadata?.full_name || "Customer"
       );
 
-      // LINK OLD GUEST DIGITAL PRODUCT ORDERS
-      try {
-        const linkResponse = await fetch(
-          "/api/link-customer-orders",
-          { method: "POST" }
-        );
+      // LINK VERIFIED GUEST ORDERS TO THIS ACCOUNT
+      if (user.email && user.email_confirmed_at) {
+        try {
+          const response = await fetch(
+            "/api/link-customer-orders",
+            {
+              method: "POST",
+            }
+          );
 
-        if (!linkResponse.ok) {
-          const linkResult = await linkResponse.json();
-
-          if (mounted) {
-            setMessage(
-              linkResult.error ||
-                "Unable to link previous orders."
+          if (!response.ok) {
+            console.error(
+              "Guest order linking failed:",
+              response.status
             );
           }
-        }
-      } catch {
-        if (mounted) {
-          setMessage(
-            "Could not connect to the order linking service."
+        } catch (error) {
+          console.error(
+            "Guest order linking request failed:",
+            error
           );
         }
       }
 
       if (!mounted) return;
 
+      // LOAD ORDERS AFTER LINKING
       await loadOrders(user.id);
 
       if (!mounted) return;
