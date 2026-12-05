@@ -15,9 +15,15 @@ type Product = {
   lifetime: number | null;
   monthly: number | null;
   image_url: string | null;
+  image_urls: string[] | null;
   icon: string | null;
   color: string | null;
   tag: string | null;
+};
+
+type GalleryItem = {
+  url: string;
+  file?: File;
 };
 
 export default function ManageProductsPage() {
@@ -28,8 +34,9 @@ export default function ManageProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [message, setMessage] = useState("");
   const [editing, setEditing] = useState<Product | null>(null);
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imagePreview, setImagePreview] = useState("");
+
+  const [galleryItems, setGalleryItems] = useState<GalleryItem[]>([]);
+  const [galleryPreviews, setGalleryPreviews] = useState<string[]>([]);
 
   const [form, setForm] = useState({
     name: "",
@@ -44,12 +51,16 @@ export default function ManageProductsPage() {
   });
 
   useEffect(() => {
+    let mounted = true;
+
     async function initialize() {
       const supabase = createClient();
 
       const {
         data: { user },
       } = await supabase.auth.getUser();
+
+      if (!mounted) return;
 
       if (!user) {
         router.replace("/login");
@@ -59,6 +70,8 @@ export default function ManageProductsPage() {
       const { data: isAdmin, error } =
         await supabase.rpc("is_admin");
 
+      if (!mounted) return;
+
       if (error || !isAdmin) {
         await supabase.auth.signOut();
         router.replace("/login");
@@ -66,11 +79,35 @@ export default function ManageProductsPage() {
       }
 
       await loadProducts();
-      setChecking(false);
+
+      if (mounted) {
+        setChecking(false);
+      }
     }
 
     initialize();
+
+    return () => {
+      mounted = false;
+    };
   }, [router]);
+
+  // Generate temporary previews for newly selected files.
+  useEffect(() => {
+    const previews = galleryItems.map((item) =>
+      item.file ? URL.createObjectURL(item.file) : item.url
+    );
+
+    setGalleryPreviews(previews);
+
+    return () => {
+      galleryItems.forEach((item, index) => {
+        if (item.file && previews[index]) {
+          URL.revokeObjectURL(previews[index]);
+        }
+      });
+    };
+  }, [galleryItems]);
 
   async function loadProducts() {
     const supabase = createClient();
@@ -78,7 +115,7 @@ export default function ManageProductsPage() {
     const { data, error } = await supabase
       .from("apps")
       .select(
-        "id, name, description, category, product_type, lifetime, monthly, image_url, icon, color, tag"
+        "id, name, description, category, product_type, lifetime, monthly, image_url, image_urls, icon, color, tag"
       )
       .order("created_at", { ascending: false });
 
@@ -90,10 +127,26 @@ export default function ManageProductsPage() {
     setProducts((data || []) as Product[]);
   }
 
+  function getProductImages(product: Product): string[] {
+    const gallery = Array.isArray(product.image_urls)
+      ? product.image_urls.filter(Boolean).slice(0, 3)
+      : [];
+
+    if (gallery.length > 0) {
+      return gallery;
+    }
+
+    return product.image_url ? [product.image_url] : [];
+  }
+
   function startEditing(product: Product) {
     setEditing(product);
-    setImageFile(null);
-    setImagePreview(product.image_url || "");
+
+    const existingImages = getProductImages(product);
+
+    setGalleryItems(
+      existingImages.map((url) => ({ url }))
+    );
 
     setForm({
       name: product.name || "",
@@ -118,68 +171,122 @@ export default function ManageProductsPage() {
   }
 
   function handleImageChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
+    const selectedFiles = Array.from(e.target.files || []);
 
-    if (!file) return;
+    if (!selectedFiles.length) return;
 
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      setMessage("Please select a JPG, PNG, or WEBP image.");
+    if (galleryItems.length + selectedFiles.length > 3) {
+      setMessage("A maximum of 3 product photos is allowed.");
+      e.target.value = "";
       return;
     }
 
-    if (file.size > 5 * 1024 * 1024) {
-      setMessage("Image must not exceed 5MB.");
-      return;
+    for (const file of selectedFiles) {
+      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+        setMessage("Please select JPG, PNG, or WEBP images only.");
+        e.target.value = "";
+        return;
+      }
+
+      if (file.size > 5 * 1024 * 1024) {
+        setMessage(`Image "${file.name}" exceeds the 5MB limit.`);
+        e.target.value = "";
+        return;
+      }
     }
 
-    setImageFile(file);
-    setImagePreview(URL.createObjectURL(file));
+    setGalleryItems((previous) => [
+      ...previous,
+      ...selectedFiles.map((file) => ({
+        url: "",
+        file,
+      })),
+    ]);
+
+    setMessage("");
+    e.target.value = "";
+  }
+
+  function removeImage(index: number) {
+    setGalleryItems((previous) =>
+      previous.filter((_, i) => i !== index)
+    );
+
+    setMessage("");
+  }
+
+  function cancelEditing() {
+    setEditing(null);
+    setGalleryItems([]);
+    setGalleryPreviews([]);
     setMessage("");
   }
 
   async function handleUpdate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
-    if (!editing) return;
+    if (!editing || loading) return;
+
+    if (!form.name.trim()) {
+      setMessage("Please enter a product name.");
+      return;
+    }
 
     setLoading(true);
     setMessage("");
 
     const supabase = createClient();
+    const uploadedPaths: string[] = [];
+    const finalImageUrls: string[] = [];
 
-    let imageUrl = editing.image_url;
+    // Keep existing photos and upload only newly selected files.
+    for (const item of galleryItems) {
+      if (item.file) {
+        const extension =
+          item.file.name.split(".").pop()?.toLowerCase() || "jpg";
 
-    if (imageFile) {
-      const extension =
-        imageFile.name.split(".").pop()?.toLowerCase() || "jpg";
+        const safeExtension =
+          extension.replace(/[^a-z0-9]/g, "") || "jpg";
 
-      const filePath = `${crypto.randomUUID()}.${extension}`;
+        const filePath =
+          `${crypto.randomUUID()}.${safeExtension}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from("app-images")
-        .upload(filePath, imageFile, {
-          cacheControl: "3600",
-          upsert: false,
-          contentType: imageFile.type,
-        });
+        const { error: uploadError } = await supabase.storage
+          .from("app-images")
+          .upload(filePath, item.file, {
+            cacheControl: "3600",
+            upsert: false,
+            contentType: item.file.type,
+          });
 
-      if (uploadError) {
-        setMessage("Image upload failed: " + uploadError.message);
-        setLoading(false);
-        return;
+        if (uploadError) {
+          if (uploadedPaths.length) {
+            await supabase.storage
+              .from("app-images")
+              .remove(uploadedPaths);
+          }
+
+          setMessage("Image upload failed: " + uploadError.message);
+          setLoading(false);
+          return;
+        }
+
+        uploadedPaths.push(filePath);
+
+        const { data } = supabase.storage
+          .from("app-images")
+          .getPublicUrl(filePath);
+
+        finalImageUrls.push(data.publicUrl);
+      } else if (item.url) {
+        finalImageUrls.push(item.url);
       }
-
-      const { data } = supabase.storage
-        .from("app-images")
-        .getPublicUrl(filePath);
-
-      imageUrl = data.publicUrl;
     }
 
     const { error } = await supabase
       .from("apps")
       .update({
-        name: form.name,
+        name: form.name.trim(),
         category: form.category,
         product_type: form.product_type,
         description: form.description,
@@ -188,20 +295,33 @@ export default function ManageProductsPage() {
         icon: form.icon,
         color: form.color,
         tag: form.tag,
-        image_url: imageUrl,
+
+        // Preserve compatibility with the existing homepage.
+        image_url: finalImageUrls[0] || null,
+        image_urls: finalImageUrls,
       })
       .eq("id", editing.id);
 
     if (error) {
+      if (uploadedPaths.length) {
+        await supabase.storage
+          .from("app-images")
+          .remove(uploadedPaths);
+      }
+
       setMessage("Update failed: " + error.message);
       setLoading(false);
       return;
     }
 
     setMessage("Product successfully updated!");
+
     setEditing(null);
-    setImageFile(null);
+    setGalleryItems([]);
+    setGalleryPreviews([]);
+
     await loadProducts();
+
     setLoading(false);
   }
 
@@ -224,6 +344,10 @@ export default function ManageProductsPage() {
       return;
     }
 
+    if (editing?.id === product.id) {
+      cancelEditing();
+    }
+
     setMessage("Product successfully deleted!");
     await loadProducts();
   }
@@ -242,13 +366,15 @@ export default function ManageProductsPage() {
   const inputStyle =
     "w-full rounded-xl border border-pink-200 bg-white p-3 text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100";
 
-  const labelStyle = "mb-2 block text-sm font-semibold text-emerald-900";
+  const labelStyle =
+    "mb-2 block text-sm font-semibold text-emerald-900";
 
   return (
     <main className="min-h-screen bg-pink-50 px-4 py-10 text-slate-800">
       <div className="mx-auto max-w-5xl">
 
         <button
+          type="button"
           onClick={() => router.push("/admin")}
           className="mb-6 font-semibold text-emerald-700 transition hover:text-emerald-900"
         >
@@ -265,17 +391,26 @@ export default function ManageProductsPage() {
           </h1>
 
           <p className="mt-2 text-slate-500">
-            View, edit prices, update product details, or delete products.
+            View, edit prices, update product details and manage up to 3 photos per product.
           </p>
 
           <div className="mt-5 flex flex-wrap gap-3">
             <span className="rounded-full bg-pink-100 px-4 py-2 text-sm font-semibold text-emerald-800">
               {products.length} Products
             </span>
+
             <span className="rounded-full bg-emerald-100 px-4 py-2 text-sm font-semibold text-emerald-800">
               Product Management
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => router.push("/admin/apps")}
+            className="mt-5 rounded-xl bg-emerald-800 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700"
+          >
+            + Add New Product
+          </button>
         </div>
 
         {message && (
@@ -293,9 +428,14 @@ export default function ManageProductsPage() {
               <span className="text-sm font-semibold text-pink-500">
                 PRODUCT SETTINGS
               </span>
+
               <h2 className="mt-1 text-2xl font-bold text-emerald-800">
                 Edit Product
               </h2>
+
+              <p className="mt-1 text-sm text-slate-500">
+                {editing.name}
+              </p>
             </div>
 
             <div>
@@ -352,21 +492,64 @@ export default function ManageProductsPage() {
               </div>
             </div>
 
-            <div>
-              <label className={labelStyle}>Product Image / Cover</label>
+            {/* PRODUCT GALLERY */}
+            <div className="rounded-2xl border border-pink-200 bg-pink-50/50 p-5">
+              <label className={labelStyle}>
+                Product Photos / Gallery
+              </label>
+
+              <p className="mb-3 text-sm text-slate-600">
+                Upload up to 3 photos. The first photo is the main cover.
+              </p>
+
               <input
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
+                multiple
+                disabled={galleryItems.length >= 3}
                 onChange={handleImageChange}
                 className={inputStyle}
               />
 
-              {imagePreview && (
-                <img
-                  src={imagePreview}
-                  alt="Product preview"
-                  className="mt-4 h-40 w-40 rounded-2xl border border-pink-200 object-cover"
-                />
+              <p className="mt-2 text-xs text-slate-500">
+                {galleryItems.length}/3 photos selected. JPG, PNG, or WEBP, maximum 5MB each.
+              </p>
+
+              {galleryPreviews.length > 0 && (
+                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {galleryPreviews.map((preview, index) => (
+                    <div
+                      key={`${editing.id}-gallery-${index}`}
+                      className="overflow-hidden rounded-xl border border-pink-200 bg-white"
+                    >
+                      <img
+                        src={preview}
+                        alt={`Product photo ${index + 1}`}
+                        className="h-36 w-full object-cover"
+                      />
+
+                      <div className="p-2">
+                        <p className="text-xs font-semibold text-emerald-900">
+                          {index === 0 ? "Main Photo" : `Photo ${index + 1}`}
+                        </p>
+
+                        <button
+                          type="button"
+                          onClick={() => removeImage(index)}
+                          className="mt-1 text-xs font-semibold text-red-600 hover:text-red-700"
+                        >
+                          Remove Photo
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {galleryItems.length === 0 && (
+                <p className="mt-3 text-sm text-slate-500">
+                  No photos selected. This product will display its icon instead.
+                </p>
               )}
             </div>
 
@@ -447,12 +630,8 @@ export default function ManageProductsPage() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setEditing(null);
-                  setImageFile(null);
-                  setImagePreview("");
-                  setMessage("");
-                }}
+                onClick={cancelEditing}
+                disabled={loading}
                 className="rounded-xl border border-pink-200 bg-pink-100 px-6 py-3 font-bold text-emerald-800 transition hover:bg-pink-200"
               >
                 Cancel
@@ -462,76 +641,101 @@ export default function ManageProductsPage() {
         )}
 
         <div className="grid gap-5 sm:grid-cols-2">
-          {products.map((product) => (
-            <div
-              key={product.id}
-              className="rounded-3xl border border-pink-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md"
-            >
-              <div className="mb-4 flex items-start gap-4">
-                {product.image_url ? (
-                  <img
-                    src={product.image_url}
-                    alt={product.name}
-                    className="h-20 w-20 rounded-2xl border border-pink-100 object-cover"
-                  />
-                ) : (
-                  <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-pink-100 text-3xl">
-                    {product.icon || "📦"}
+          {products.map((product) => {
+            const images = getProductImages(product);
+
+            return (
+              <div
+                key={product.id}
+                className="rounded-3xl border border-pink-200 bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md"
+              >
+                <div className="mb-4 flex items-start gap-4">
+                  {images.length > 0 ? (
+                    <img
+                      src={images[0]}
+                      alt={product.name}
+                      className="h-20 w-20 rounded-2xl border border-pink-100 object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-pink-100 text-3xl">
+                      {product.icon || "📦"}
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                    <h2 className="break-words text-lg font-bold text-emerald-800">
+                      {product.name}
+                    </h2>
+
+                    <p className="text-sm text-slate-500">
+                      {product.category || "No category"}
+                    </p>
+
+                    <p className="text-xs text-slate-400">
+                      {product.product_type || "No product type"}
+                    </p>
+
+                    {product.tag && (
+                      <span className="mt-2 inline-block rounded-full bg-pink-100 px-3 py-1 text-xs font-semibold text-pink-700">
+                        {product.tag}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {images.length > 1 && (
+                  <div className="mb-4 flex gap-2">
+                    {images.slice(0, 3).map((image, index) => (
+                      <img
+                        key={`${product.id}-${index}`}
+                        src={image}
+                        alt={`${product.name} photo ${index + 1}`}
+                        className="h-14 w-14 rounded-lg border border-pink-100 object-cover"
+                      />
+                    ))}
+
+                    <span className="self-center text-xs text-slate-500">
+                      {images.length}/3 photos
+                    </span>
                   </div>
                 )}
 
-                <div className="min-w-0 flex-1">
-                  <h2 className="break-words text-lg font-bold text-emerald-800">
-                    {product.name}
-                  </h2>
-                  <p className="text-sm text-slate-500">
-                    {product.category || "No category"}
-                  </p>
-                  <p className="text-xs text-slate-400">
-                    {product.product_type || "No product type"}
+                <div className="mb-4 rounded-2xl bg-pink-50 p-4">
+                  <p className="mb-2 text-sm text-slate-600">
+                    Lifetime:{" "}
+                    <span className="font-bold text-emerald-700">
+                      ₱{Number(product.lifetime || 0).toLocaleString("en-PH")}
+                    </span>
                   </p>
 
-                  {product.tag && (
-                    <span className="mt-2 inline-block rounded-full bg-pink-100 px-3 py-1 text-xs font-semibold text-pink-700">
-                      {product.tag}
+                  <p className="text-sm text-slate-600">
+                    Monthly:{" "}
+                    <span className="font-bold text-emerald-700">
+                      ₱{Number(product.monthly || 0).toLocaleString("en-PH")}
                     </span>
-                  )}
+                  </p>
+                </div>
+
+                <div className="flex gap-3">
+                  <button
+                    type="button"
+                    onClick={() => startEditing(product)}
+                    className="flex-1 rounded-xl bg-emerald-600 py-2.5 font-bold text-white transition hover:bg-emerald-700"
+                  >
+                    Edit
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => deleteProduct(product)}
+                    className="flex-1 rounded-xl bg-pink-100 py-2.5 font-bold text-pink-700 transition hover:bg-pink-200"
+                  >
+                    Delete
+                  </button>
                 </div>
               </div>
-
-              <div className="mb-4 rounded-2xl bg-pink-50 p-4">
-                <p className="mb-2 text-sm text-slate-600">
-                  Lifetime:{" "}
-                  <span className="font-bold text-emerald-700">
-                    ₱{Number(product.lifetime || 0).toLocaleString("en-PH")}
-                  </span>
-                </p>
-
-                <p className="text-sm text-slate-600">
-                  Monthly:{" "}
-                  <span className="font-bold text-emerald-700">
-                    ₱{Number(product.monthly || 0).toLocaleString("en-PH")}
-                  </span>
-                </p>
-              </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => startEditing(product)}
-                  className="flex-1 rounded-xl bg-emerald-600 py-2.5 font-bold text-white transition hover:bg-emerald-700"
-                >
-                  Edit
-                </button>
-
-                <button
-                  onClick={() => deleteProduct(product)}
-                  className="flex-1 rounded-xl bg-pink-100 py-2.5 font-bold text-pink-700 transition hover:bg-pink-200"
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {products.length === 0 && (
@@ -539,7 +743,6 @@ export default function ManageProductsPage() {
             No products found. Add your first product.
           </p>
         )}
-
       </div>
     </main>
   );

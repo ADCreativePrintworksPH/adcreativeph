@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -14,8 +13,8 @@ export default function AddAppPage() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
 
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imagePreview, setImagePreview] = useState("");
+  const [imageFiles, setImageFiles] = useState<File[]>([]);
+  const [imagePreviews, setImagePreviews] = useState<string[]>([]);
   const [digitalFile, setDigitalFile] = useState<File | null>(null);
 
   const [deliveryMethod, setDeliveryMethod] =
@@ -63,17 +62,18 @@ export default function AddAppPage() {
     checkAdmin();
   }, [router]);
 
+  // Generate previews for all selected product photos.
   useEffect(() => {
-    if (!imageFile) {
-      setImagePreview("");
-      return;
-    }
+    const previews = imageFiles.map((file) =>
+      URL.createObjectURL(file)
+    );
 
-    const previewUrl = URL.createObjectURL(imageFile);
-    setImagePreview(previewUrl);
+    setImagePreviews(previews);
 
-    return () => URL.revokeObjectURL(previewUrl);
-  }, [imageFile]);
+    return () => {
+      previews.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [imageFiles]);
 
   function updateField(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -82,24 +82,42 @@ export default function AddAppPage() {
   function handleImageChange(
     e: React.ChangeEvent<HTMLInputElement>
   ) {
-    const file = e.target.files?.[0];
+    const selectedFiles = Array.from(e.target.files || []);
 
-    if (!file) return;
+    if (!selectedFiles.length) return;
 
-    if (!file.type.startsWith("image/")) {
-      setMessage("Please select an image file.");
+    if (selectedFiles.length > 3) {
+      setMessage("You can select a maximum of 3 product photos.");
       e.target.value = "";
       return;
     }
 
-    if (file.size > 5 * 1024 * 1024) {
-      setMessage("Image must not exceed 5MB.");
-      e.target.value = "";
-      return;
+    for (const file of selectedFiles) {
+      if (!file.type.startsWith("image/")) {
+        setMessage("Please select image files only.");
+        e.target.value = "";
+        return;
+      }
+
+      if (file.size > 5 * 1024 * 1024) {
+        setMessage(
+          `Image "${file.name}" exceeds the 5MB limit.`
+        );
+        e.target.value = "";
+        return;
+      }
     }
 
     setMessage("");
-    setImageFile(file);
+    setImageFiles(selectedFiles);
+    e.target.value = "";
+  }
+
+  function removeImage(index: number) {
+    setImageFiles((prev) =>
+      prev.filter((_, i) => i !== index)
+    );
+    setMessage("");
   }
 
   function handleDigitalFileChange(
@@ -123,6 +141,8 @@ export default function AddAppPage() {
     e: React.FormEvent<HTMLFormElement>
   ) {
     e.preventDefault();
+
+    if (loading) return;
 
     setLoading(true);
     setMessage("");
@@ -160,36 +180,55 @@ export default function AddAppPage() {
       return;
     }
 
-    let imageUrl: string | null = null;
+    const uploadedImagePaths: string[] = [];
+    const uploadedImageUrls: string[] = [];
+
     let digitalFilePath: string | null = null;
     let digitalFileName: string | null = null;
 
-    if (imageFile) {
+    // Upload product photos.
+    for (const imageFile of imageFiles) {
       const extension =
         imageFile.name.split(".").pop()?.toLowerCase() || "jpg";
 
-      const imagePath = `${crypto.randomUUID()}.${extension}`;
+      const safeExtension =
+        extension.replace(/[^a-z0-9]/g, "") || "jpg";
+
+      const imagePath =
+        `${crypto.randomUUID()}.${safeExtension}`;
 
       const { error: imageError } = await supabase.storage
         .from("app-images")
         .upload(imagePath, imageFile, {
           cacheControl: "3600",
           upsert: false,
+          contentType: imageFile.type,
         });
 
       if (imageError) {
-        setMessage("Image upload failed: " + imageError.message);
+        if (uploadedImagePaths.length) {
+          await supabase.storage
+            .from("app-images")
+            .remove(uploadedImagePaths);
+        }
+
+        setMessage(
+          "Image upload failed: " + imageError.message
+        );
         setLoading(false);
         return;
       }
+
+      uploadedImagePaths.push(imagePath);
 
       const { data } = supabase.storage
         .from("app-images")
         .getPublicUrl(imagePath);
 
-      imageUrl = data.publicUrl;
+      uploadedImageUrls.push(data.publicUrl);
     }
 
+    // Upload digital product file.
     if (hasFile && digitalFile) {
       const extension =
         digitalFile.name.split(".").pop()?.toLowerCase() || "file";
@@ -197,7 +236,8 @@ export default function AddAppPage() {
       const safeExtension =
         extension.replace(/[^a-z0-9]/g, "") || "file";
 
-      const filePath = `${crypto.randomUUID()}.${safeExtension}`;
+      const filePath =
+        `${crypto.randomUUID()}.${safeExtension}`;
 
       const { error: uploadError } = await supabase.storage
         .from("digital-products")
@@ -209,6 +249,12 @@ export default function AddAppPage() {
         });
 
       if (uploadError) {
+        if (uploadedImagePaths.length) {
+          await supabase.storage
+            .from("app-images")
+            .remove(uploadedImagePaths);
+        }
+
         setMessage(
           "Digital file upload failed: " + uploadError.message
         );
@@ -230,6 +276,8 @@ export default function AddAppPage() {
       actualDeliveryMethod = "drive";
     }
 
+    // Keep image_url for compatibility with existing products.
+    // Save all selected photos in image_urls.
     const { error } = await supabase.from("apps").insert({
       name: form.name,
       category: form.category,
@@ -240,7 +288,10 @@ export default function AddAppPage() {
       monthly: Number(form.monthly),
       color: form.color,
       tag: form.tag,
-      image_url: imageUrl,
+
+      image_url: uploadedImageUrls[0] || null,
+      image_urls: uploadedImageUrls,
+
       delivery_method: actualDeliveryMethod,
       google_drive_url: driveUrl || null,
       digital_file_path: digitalFilePath,
@@ -254,12 +305,19 @@ export default function AddAppPage() {
           .remove([digitalFilePath]);
       }
 
+      if (uploadedImagePaths.length) {
+        await supabase.storage
+          .from("app-images")
+          .remove(uploadedImagePaths);
+      }
+
       setMessage("Error: " + error.message);
       setLoading(false);
       return;
     }
 
     setMessage("Successfully added your product!");
+
     setLoading(false);
 
     setTimeout(() => {
@@ -313,6 +371,7 @@ export default function AddAppPage() {
           className="space-y-6 rounded-2xl border border-pink-100 bg-white p-6 shadow-lg shadow-pink-100/50"
         >
 
+          {/* PRODUCT NAME */}
           <div>
             <label className={labelClass}>
               Product Name *
@@ -321,12 +380,15 @@ export default function AddAppPage() {
             <input
               required
               value={form.name}
-              onChange={(e) => updateField("name", e.target.value)}
+              onChange={(e) =>
+                updateField("name", e.target.value)
+              }
               className={inputClass}
               placeholder="Example: Canva Business Template Bundle"
             />
           </div>
 
+          {/* CATEGORY */}
           <div>
             <label className={labelClass}>
               Category *
@@ -335,7 +397,9 @@ export default function AddAppPage() {
             <select
               required
               value={form.category}
-              onChange={(e) => updateField("category", e.target.value)}
+              onChange={(e) =>
+                updateField("category", e.target.value)
+              }
               className={inputClass}
             >
               <option value="">Select Category</option>
@@ -350,6 +414,7 @@ export default function AddAppPage() {
             </select>
           </div>
 
+          {/* PRODUCT TYPE */}
           <div>
             <label className={labelClass}>
               Product Type *
@@ -358,7 +423,9 @@ export default function AddAppPage() {
             <select
               required
               value={form.product_type}
-              onChange={(e) => updateField("product_type", e.target.value)}
+              onChange={(e) =>
+                updateField("product_type", e.target.value)
+              }
               className={inputClass}
             >
               <option value="">Select Product Type</option>
@@ -375,33 +442,65 @@ export default function AddAppPage() {
             </select>
           </div>
 
-          <div>
+          {/* PRODUCT PHOTOS */}
+          <div className="rounded-2xl border border-pink-200 bg-pink-50/50 p-5">
             <label className={labelClass}>
-              Product Image / Cover
+              Product Photos / Gallery
             </label>
+
+            <p className="mb-3 text-sm text-slate-600">
+              Upload up to 3 photos. The first photo will be
+              the main product cover.
+            </p>
 
             <input
               type="file"
               accept="image/*"
+              multiple
               onChange={handleImageChange}
               className={`${inputClass} file:mr-4 file:rounded-lg file:border-0 file:bg-emerald-800 file:px-4 file:py-2 file:font-semibold file:text-white`}
             />
 
             <p className="mt-2 text-xs text-slate-500">
-              Maximum image size: 5MB.
+              Maximum 3 photos, 5MB per photo.
             </p>
 
-            {imagePreview && (
-              <div className="mt-4">
-                <p className="mb-2 text-sm font-medium text-emerald-900">
-                  Image Preview:
+            {imagePreviews.length > 0 && (
+              <div className="mt-5">
+                <p className="mb-3 text-sm font-semibold text-emerald-900">
+                  Photo Preview ({imagePreviews.length}/3)
                 </p>
 
-                <img
-                  src={imagePreview}
-                  alt="Product preview"
-                  className="h-40 w-40 rounded-xl border border-pink-200 bg-white object-cover"
-                />
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {imagePreviews.map((preview, index) => (
+                    <div
+                      key={preview}
+                      className="overflow-hidden rounded-xl border border-pink-200 bg-white"
+                    >
+                      <img
+                        src={preview}
+                        alt={`Product photo ${index + 1}`}
+                        className="h-36 w-full object-cover"
+                      />
+
+                      <div className="p-2">
+                        <p className="text-xs font-semibold text-emerald-900">
+                          {index === 0
+                            ? "Main Photo"
+                            : `Photo ${index + 1}`}
+                        </p>
+
+                        <button
+                          type="button"
+                          onClick={() => removeImage(index)}
+                          className="mt-1 text-xs font-semibold text-red-600 hover:text-red-700"
+                        >
+                          Remove Photo
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -426,7 +525,9 @@ export default function AddAppPage() {
             <select
               value={deliveryMethod}
               onChange={(e) => {
-                setDeliveryMethod(e.target.value as DeliveryMode);
+                setDeliveryMethod(
+                  e.target.value as DeliveryMode
+                );
                 setDigitalFile(null);
                 setGoogleDriveUrl("");
                 setMessage("");
@@ -434,8 +535,12 @@ export default function AddAppPage() {
               className={inputClass}
             >
               <option value="upload">Direct File Upload</option>
-              <option value="drive">Google Drive Link (Manual Sharing)</option>
-              <option value="both">Both (Upload + Google Drive)</option>
+              <option value="drive">
+                Google Drive Link (Manual Sharing)
+              </option>
+              <option value="both">
+                Both (Upload + Google Drive)
+              </option>
             </select>
 
             <p className="mt-3 text-xs leading-5 text-slate-600">
@@ -449,7 +554,9 @@ export default function AddAppPage() {
 
                 <label className={labelClass}>
                   Upload Digital Product File
-                  {deliveryMethod === "upload" ? " *" : " (Optional)"}
+                  {deliveryMethod === "upload"
+                    ? " *"
+                    : " (Optional)"}
                 </label>
 
                 <input
@@ -460,8 +567,8 @@ export default function AddAppPage() {
                 />
 
                 <p className="mt-2 text-xs text-slate-500">
-                  PDF, ZIP, DOCX, XLSX, PPTX, PNG, JPG, CSV, TXT and other files.
-                  Maximum 50MB.
+                  PDF, ZIP, DOCX, XLSX, PPTX, PNG, JPG, CSV, TXT
+                  and other files. Maximum 50MB.
                 </p>
 
                 {digitalFile && (
@@ -492,14 +599,18 @@ export default function AddAppPage() {
 
                 <label className={labelClass}>
                   Google Drive URL
-                  {deliveryMethod === "drive" ? " *" : " (Optional)"}
+                  {deliveryMethod === "drive"
+                    ? " *"
+                    : " (Optional)"}
                 </label>
 
                 <input
                   type="url"
                   required={deliveryMethod === "drive"}
                   value={googleDriveUrl}
-                  onChange={(e) => setGoogleDriveUrl(e.target.value)}
+                  onChange={(e) =>
+                    setGoogleDriveUrl(e.target.value)
+                  }
                   placeholder="https://drive.google.com/..."
                   className={inputClass}
                 />
@@ -513,6 +624,7 @@ export default function AddAppPage() {
             )}
           </div>
 
+          {/* PRODUCT ICON */}
           <div>
             <label className={labelClass}>
               Product Icon (Emoji)
@@ -520,12 +632,15 @@ export default function AddAppPage() {
 
             <input
               value={form.icon}
-              onChange={(e) => updateField("icon", e.target.value)}
+              onChange={(e) =>
+                updateField("icon", e.target.value)
+              }
               className={inputClass}
               placeholder="Example: 📚"
             />
           </div>
 
+          {/* DESCRIPTION */}
           <div>
             <label className={labelClass}>
               Product Description
@@ -533,13 +648,16 @@ export default function AddAppPage() {
 
             <textarea
               value={form.description}
-              onChange={(e) => updateField("description", e.target.value)}
+              onChange={(e) =>
+                updateField("description", e.target.value)
+              }
               className={inputClass}
               rows={4}
               placeholder="Describe your digital product..."
             />
           </div>
 
+          {/* PRICES */}
           <div className="grid gap-5 sm:grid-cols-2">
             <div>
               <label className={labelClass}>
@@ -551,7 +669,9 @@ export default function AddAppPage() {
                 min="0"
                 step="0.01"
                 value={form.lifetime}
-                onChange={(e) => updateField("lifetime", e.target.value)}
+                onChange={(e) =>
+                  updateField("lifetime", e.target.value)
+                }
                 className={inputClass}
               />
             </div>
@@ -566,12 +686,15 @@ export default function AddAppPage() {
                 min="0"
                 step="0.01"
                 value={form.monthly}
-                onChange={(e) => updateField("monthly", e.target.value)}
+                onChange={(e) =>
+                  updateField("monthly", e.target.value)
+                }
                 className={inputClass}
               />
             </div>
           </div>
 
+          {/* COLOR */}
           <div>
             <label className={labelClass}>
               Color Gradient
@@ -579,12 +702,15 @@ export default function AddAppPage() {
 
             <input
               value={form.color}
-              onChange={(e) => updateField("color", e.target.value)}
+              onChange={(e) =>
+                updateField("color", e.target.value)
+              }
               className={inputClass}
               placeholder="from-blue-500 to-cyan-500"
             />
           </div>
 
+          {/* TAG */}
           <div>
             <label className={labelClass}>
               Product Tag
@@ -592,24 +718,30 @@ export default function AddAppPage() {
 
             <input
               value={form.tag}
-              onChange={(e) => updateField("tag", e.target.value)}
+              onChange={(e) =>
+                updateField("tag", e.target.value)
+              }
               className={inputClass}
               placeholder="Example: Popular"
             />
           </div>
 
+          {/* MESSAGE */}
           {message && (
             <div className="rounded-xl border border-pink-200 bg-pink-50 p-4 text-sm text-slate-700">
               {message}
             </div>
           )}
 
+          {/* SAVE */}
           <button
             type="submit"
             disabled={loading}
             className="w-full rounded-xl bg-emerald-800 py-3.5 font-bold text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading ? "Uploading and Saving..." : "Save Product"}
+            {loading
+              ? "Uploading and Saving..."
+              : "Save Product"}
           </button>
 
         </form>

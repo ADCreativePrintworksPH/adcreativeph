@@ -17,7 +17,8 @@ type App = {
   color: string | null;
   tag: string | null;
   image_url: string | null;
-  app_url?: string | null;
+image_urls?: string[] | null;
+app_url?: string | null;
 };
 
 type Affiliate = {
@@ -153,6 +154,8 @@ export default function Home() {
 
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All Products");
+const [expandedAppId, setExpandedAppId] = useState<string | null>(null);
+const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string, number>>({});
   const [selectedMusic, setSelectedMusic] = useState("playlist");
   const [selectedMusicPackage, setSelectedMusicPackage] = useState<string | null>(null);
 
@@ -1291,6 +1294,7 @@ export default function Home() {
         </div>
       </section>
 
+     
       {/* DIGITAL PRODUCTS */}
       <section id="apps" className="mx-auto max-w-7xl px-6 py-12 md:py-16">
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
@@ -1329,57 +1333,188 @@ export default function Home() {
         {error && <p className="mt-12 text-center text-red-600">Unable to load products: {error}</p>}
 
         {!loading && !error && (
-          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {filteredApps.map((app) => (
-              <article key={app.id} className="group overflow-hidden rounded-2xl border border-pink-100 bg-white shadow-sm transition hover:-translate-y-1 hover:border-emerald-300 hover:shadow-xl">
-                <div className="relative flex h-48 items-center justify-center overflow-hidden bg-gradient-to-br from-pink-200 via-rose-100 to-emerald-200">
-                  {app.image_url ? (
-                    <img src={app.image_url} alt={app.name} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
-                  ) : (
-                    <span className="text-7xl">{app.icon || "📦"}</span>
-                  )}
-                  {app.tag && (
-                    <span className="absolute right-4 top-4 rounded-full bg-emerald-950 px-3 py-1 text-xs font-bold text-white">
-                      {app.tag}
+          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {filteredApps.map((app) => {
+              const galleryImages =
+                app.image_urls && app.image_urls.length > 0
+                  ? app.image_urls.slice(0, 3)
+                  : app.image_url
+                    ? [app.image_url]
+                    : [];
+
+              const activeImageIndex = Math.min(
+                selectedGalleryImages[app.id] ?? 0,
+                Math.max(galleryImages.length - 1, 0)
+              );
+
+              const isExpanded = expandedAppId === app.id;
+
+              return (
+                <article
+                  key={app.id}
+                  className="overflow-hidden rounded-2xl border border-pink-100 bg-white shadow-sm transition hover:border-emerald-300 hover:shadow-xl"
+                >
+                  {/* PRODUCT COVER */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedAppId(isExpanded ? null : app.id)
+                    }
+                    className="group relative flex h-56 w-full items-center justify-center overflow-hidden bg-gradient-to-br from-pink-200 via-rose-100 to-emerald-200"
+                    aria-expanded={isExpanded}
+                    aria-label={`${isExpanded ? "Hide" : "View"} details for ${app.name}`}
+                  >
+                    {galleryImages.length > 0 ? (
+                      <img
+                        src={galleryImages[0]}
+                        alt={app.name}
+                        className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      />
+                    ) : (
+                      <span className="text-7xl">{app.icon || "📦"}</span>
+                    )}
+
+                    {app.tag && (
+                      <span className="absolute right-4 top-4 rounded-full bg-emerald-950 px-3 py-1 text-xs font-bold text-white">
+                        {app.tag}
+                      </span>
+                    )}
+
+                    <span className="absolute bottom-3 right-3 rounded-full bg-white/95 px-4 py-2 text-xs font-bold text-emerald-950 shadow">
+                      {isExpanded ? "Close Details ↑" : "View Details ↓"}
                     </span>
-                  )}
-                </div>
+                  </button>
 
-                <div className="p-5">
-                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-900">{app.category || "General"}</p>
-                  <h3 className="mt-2 text-xl font-black">{app.name}</h3>
-                  <p className="mt-3 min-h-12 text-sm leading-6 text-slate-500">
-                    {app.description || "Explore this digital product."}
-                  </p>
+                  <div className="p-5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                      {app.category || "General"}
+                    </p>
 
-                  <div className="mt-5 border-t border-pink-100 pt-4">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-slate-500">Lifetime</span>
-                      <strong>₱{Number(app.lifetime ?? 0).toLocaleString("en-PH")}</strong>
+                    <h3 className="mt-2 text-xl font-black">{app.name}</h3>
+
+                  
+
+                    {/* PRICES */}
+                    <div className="mt-5 border-t border-pink-100 pt-4">
+                      <div className="flex justify-between text-sm">
+                        <span className="text-slate-500">Lifetime</span>
+                        <strong>₱{Number(app.lifetime ?? 0).toLocaleString("en-PH")}</strong>
+                      </div>
+
+                      <div className="mt-2 flex justify-between text-sm">
+                        <span className="text-slate-500">Monthly</span>
+                        <strong>₱{Number(app.monthly ?? 0).toLocaleString("en-PH")}/mo</strong>
+                      </div>
                     </div>
-                    <div className="mt-2 flex justify-between text-sm">
-                      <span className="text-slate-500">Monthly</span>
-                      <strong>₱{Number(app.monthly ?? 0).toLocaleString("en-PH")}/mo</strong>
-                    </div>
+
+                    {/* EXPANDED PRODUCT DETAILS */}
+                    {isExpanded && (
+                      <div className="mt-5 border-t border-pink-100 pt-5">
+                        <h4 className="font-black text-emerald-950">
+                          Product Details
+                        </h4>
+
+                        {app.description && (
+                          <p className="mt-3 whitespace-pre-line text-sm leading-7 text-slate-600">
+                            {app.description}
+                          </p>
+                        )}
+
+                        {galleryImages.length > 0 && (
+                          <div className="mt-5">
+                            <p className="mb-3 text-sm font-bold text-emerald-950">
+                              Product Gallery ({galleryImages.length}/3)
+                            </p>
+
+                            <div className="overflow-hidden rounded-xl border border-pink-100 bg-pink-50">
+                              <img
+                                src={galleryImages[activeImageIndex]}
+                                alt={`${app.name} photo ${activeImageIndex + 1}`}
+                                className="h-64 w-full object-contain"
+                              />
+                            </div>
+
+                            {galleryImages.length > 1 && (
+                              <div className="mt-3 grid grid-cols-3 gap-2">
+                                {galleryImages.map((image, index) => (
+                                  <button
+                                    key={`${app.id}-gallery-${index}`}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedGalleryImages((previous) => ({
+                                        ...previous,
+                                        [app.id]: index,
+                                      }))
+                                    }
+                                    className={`overflow-hidden rounded-lg border-2 transition ${
+                                      activeImageIndex === index
+                                        ? "border-emerald-700 ring-2 ring-emerald-100"
+                                        : "border-pink-100 hover:border-emerald-300"
+                                    }`}
+                                    aria-label={`View photo ${index + 1}`}
+                                  >
+                                    <img
+                                      src={image}
+                                      alt={`${app.name} thumbnail ${index + 1}`}
+                                      className="h-20 w-full object-cover"
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {app.category && (
+                          <p className="mt-5 text-sm text-slate-600">
+                            <strong className="text-emerald-950">Category:</strong>{" "}
+                            {app.category}
+                          </p>
+                        )}
+
+                        {app.tag && (
+                          <p className="mt-2 text-sm text-slate-600">
+                            <strong className="text-emerald-950">Tag:</strong>{" "}
+                            {app.tag}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* ACTIONS */}
                     <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedAppId(isExpanded ? null : app.id)
+                      }
+                      className="mt-5 w-full rounded-xl border border-emerald-800 py-3 font-bold text-emerald-950 transition hover:bg-emerald-50"
+                    >
+                      {isExpanded ? "Hide Product Details ↑" : "View Product Details ↓"}
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         window.location.href = `/checkout?id=${encodeURIComponent(app.id)}`;
                       }}
-                      className="mt-5 w-full rounded-xl bg-emerald-950 py-3 font-bold text-white transition hover:bg-emerald-900"
+                      className="mt-3 w-full rounded-xl bg-emerald-950 py-3 font-bold text-white transition hover:bg-emerald-900"
                     >
                       Buy Now →
                     </button>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              );
+            })}
           </div>
         )}
 
         {!loading && !error && filteredApps.length === 0 && (
-          <p className="mt-12 text-center text-slate-500">No products found. Try another search.</p>
+          <p className="mt-12 text-center text-slate-500">
+            No products found. Try another search.
+          </p>
         )}
       </section>
+
 
       {/* AFFILIATE PRODUCTS */}
       <section id="affiliates" className="border-y border-pink-100 bg-white px-6 py-20">
