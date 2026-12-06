@@ -174,7 +174,6 @@ export default function AdminPage() {
   async function openNotification(notification: AdminNotification) {
     setShowNotifications(false);
 
-    // AI Music notification
     if (notification.type === "new_music_order") {
       const match = notification.message.match(
         /Order ID:\s*([0-9a-f-]{36})/i
@@ -190,11 +189,9 @@ export default function AdminPage() {
         router.push("/admin/music-orders");
       }
     } else if (notification.order_id) {
-      // Regular digital product order
       router.push("/admin/orders");
     }
 
-    // Mark notification as read
     if (!notification.is_read) {
       void markAsRead(notification.id);
     }
@@ -266,6 +263,10 @@ export default function AdminPage() {
           name: "Manage Promotions",
           path: "/admin/promotions",
         },
+        {
+          name: "Promotion Payments",
+          path: "/admin/promotion-payments",
+        },
       ],
     },
     {
@@ -296,18 +297,18 @@ export default function AdminPage() {
         },
       ],
     },
-{
-  title: "Click Analytics",
-  description:
-    "Monitor customer clicks, top-performing products and services.",
-  icon: "📈",
-  links: [
     {
-      name: "View Click Analytics",
-      path: "/admin/analytics",
+      title: "Click Analytics",
+      description:
+        "Monitor customer clicks, top-performing products and services.",
+      icon: "📈",
+      links: [
+        {
+          name: "View Click Analytics",
+          path: "/admin/analytics",
+        },
+      ],
     },
-  ],
-},
     {
       title: "Order Monitoring",
       description:

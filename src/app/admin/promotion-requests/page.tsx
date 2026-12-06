@@ -89,28 +89,124 @@ export default function PromotionRequestsPage() {
     setUpdatingId(request.id);
     setMessage("");
 
-    const { error } = await supabase
-      .from("promotion_requests")
-      .update({ status })
-      .eq("id", request.id);
-
-    if (error) {
-      setMessage(error.message);
-    } else {
-      setMessage(
-        status === "approved"
-          ? "Na-approve na ang promotion request."
-          : "Na-reject na ang promotion request."
+    if (status === "approved") {
+      const { error } = await supabase.rpc(
+        "approve_promotion_request",
+        {
+          p_request_id: request.id,
+        }
       );
 
-      if (selectedRequest?.id === request.id) {
-        setSelectedRequest({ ...request, status });
+      if (error) {
+        setMessage("Hindi na-approve ang request: " + error.message);
+        setUpdatingId(null);
+        return;
       }
 
-      await loadRequests();
+      // Send approval email after successful approval.
+      try {
+        const emailResponse = await fetch(
+          "/api/send-promotion-approval",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              request_id: request.id,
+            }),
+          }
+        );
+
+        const emailResult = await emailResponse.json();
+
+        if (!emailResponse.ok) {
+          setMessage(
+            "Na-approve ang application, pero hindi naipadala ang email: " +
+              (emailResult.error || "Unknown email error.")
+          );
+        } else {
+          setMessage(
+            "Matagumpay na na-approve ang application! Naipadala na ang Promotion ID at payment link sa email ng applicant."
+          );
+        }
+      } catch (emailError) {
+        console.error("Approval email error:", emailError);
+
+        setMessage(
+          "Na-approve ang application, pero nagkaroon ng problema sa pagpapadala ng email."
+        );
+      }
+    } else {
+      const { error } = await supabase
+        .from("promotion_requests")
+        .update({ status: "rejected" })
+        .eq("id", request.id)
+        .eq("status", "pending");
+
+      if (error) {
+        setMessage("Hindi na-reject ang request: " + error.message);
+        setUpdatingId(null);
+        return;
+      }
+
+      setMessage("Na-reject na ang promotion request.");
     }
 
+    if (selectedRequest?.id === request.id) {
+      setSelectedRequest({ ...request, status });
+    }
+
+    await loadRequests();
     setUpdatingId(null);
+  }
+
+  async function resendApprovalEmail(request: PromotionRequest) {
+    if (!request.email) {
+      setMessage("Walang email address ang applicant.");
+      return;
+    }
+
+    if (
+      !confirm(
+        `I-resend ang approval email sa ${request.email}?`
+      )
+    ) {
+      return;
+    }
+
+    setUpdatingId(request.id);
+    setMessage("");
+
+    try {
+      const response = await fetch("/api/send-promotion-approval", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          request_id: request.id,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        setMessage(
+          "Hindi naipadala ang email: " +
+            (result.error || "Unknown error.")
+        );
+      } else {
+        setMessage(
+          `Matagumpay na naipadala ang approval email sa ${request.email}.`
+        );
+      }
+    } catch (error) {
+      console.error("Resend approval email error:", error);
+      setMessage("Nagkaroon ng problema sa pagpapadala ng email.");
+    } finally {
+      setUpdatingId(null);
+    }
   }
 
   const filteredRequests =
@@ -157,7 +253,6 @@ export default function PromotionRequestsPage() {
   return (
     <main className="min-h-screen bg-[#fff7fa] p-4 text-slate-800 sm:p-8">
       <div className="mx-auto max-w-7xl">
-
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-sm font-bold uppercase tracking-wider text-emerald-700">
@@ -211,7 +306,6 @@ export default function PromotionRequestsPage() {
         </div>
 
         <section className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm sm:p-7">
-
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
             <h2 className="text-xl font-bold text-emerald-950">
               Submitted Applications
@@ -264,7 +358,6 @@ export default function PromotionRequestsPage() {
                   className="rounded-xl border border-slate-100 p-4 transition hover:border-emerald-200 sm:p-5"
                 >
                   <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-
                     <div className="flex min-w-0 gap-4">
                       {request.image_url ? (
                         <img
@@ -320,31 +413,34 @@ export default function PromotionRequestsPage() {
                       Budget: {formatBudget(request.budget)}
                     </p>
 
-                    {request.status === "pending" && (
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() =>
-                            updateStatus(request, "approved")
-                          }
-                          disabled={updatingId === request.id}
-                          className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
-                        >
-                          {updatingId === request.id
-                            ? "Updating..."
-                            : "Approve"}
-                        </button>
 
-                        <button
-                          onClick={() =>
-                            updateStatus(request, "rejected")
-                          }
-                          disabled={updatingId === request.id}
-                          className="rounded-lg border border-red-200 px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
-                        >
-                          Reject
-                        </button>
-                      </div>
-                    )}
+{request.status === "pending" ? (
+  <div className="flex gap-2">
+    <button
+      onClick={() => updateStatus(request, "approved")}
+      disabled={updatingId === request.id}
+      className="rounded-lg bg-emerald-800 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-900 disabled:opacity-50"
+    >
+      {updatingId === request.id ? "Updating..." : "Approve"}
+    </button>
+
+    <button
+      onClick={() => updateStatus(request, "rejected")}
+      disabled={updatingId === request.id}
+      className="rounded-lg border border-red-200 px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+    >
+      Reject
+    </button>
+  </div>
+) : request.status === "approved" ? (
+  <button
+    onClick={() => resendApprovalEmail(request)}
+    disabled={updatingId === request.id}
+    className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+  >
+    {updatingId === request.id ? "Sending..." : "↻ Resend Approval Email"}
+  </button>
+) : null}
                   </div>
                 </article>
               ))}
@@ -355,7 +451,6 @@ export default function PromotionRequestsPage() {
         {selectedRequest && (
           <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4">
             <div className="my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
-
               <div className="mb-5 flex items-center justify-between gap-3">
                 <h2 className="text-xl font-bold text-emerald-950">
                   Application Details
@@ -491,7 +586,6 @@ export default function PromotionRequestsPage() {
             </div>
           </div>
         )}
-
       </div>
     </main>
   );

@@ -15,6 +15,9 @@ type Promotion = {
   starts_at: string | null;
   ends_at: string | null;
   is_active: boolean;
+  payment_plan: string | null;
+  payment_status: string;
+  expires_at: string | null;
 };
 
 const emptyForm = {
@@ -25,6 +28,7 @@ const emptyForm = {
   package_name: "",
   starts_at: "",
   ends_at: "",
+  expires_at: "",
   is_active: true,
 };
 
@@ -48,6 +52,7 @@ export default function PromotionsPage() {
   const [form, setForm] = useState(emptyForm);
   const [image, setImage] = useState<File | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingPaymentPlan, setEditingPaymentPlan] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -87,7 +92,7 @@ export default function PromotionsPage() {
     if (error) {
       setMessage(error.message);
     } else {
-      setPromotions(data || []);
+      setPromotions((data || []) as Promotion[]);
     }
 
     setLoading(false);
@@ -106,6 +111,7 @@ export default function PromotionsPage() {
 
   function startEdit(promotion: Promotion) {
     setEditingId(promotion.id);
+    setEditingPaymentPlan(promotion.payment_plan);
 
     setForm({
       business_name: promotion.business_name || "",
@@ -115,6 +121,7 @@ export default function PromotionsPage() {
       package_name: promotion.package_name || "",
       starts_at: toLocalInput(promotion.starts_at),
       ends_at: toLocalInput(promotion.ends_at),
+      expires_at: toLocalInput(promotion.expires_at),
       is_active: promotion.is_active,
     });
 
@@ -126,6 +133,7 @@ export default function PromotionsPage() {
 
   function cancelEdit() {
     setEditingId(null);
+    setEditingPaymentPlan(null);
     setForm(emptyForm);
     setImage(null);
     setMessage("");
@@ -145,6 +153,19 @@ export default function PromotionsPage() {
       new Date(form.ends_at) <= new Date(form.starts_at)
     ) {
       setMessage("Ang end date ay dapat mas huli sa start date.");
+      return;
+    }
+
+    if (
+      form.expires_at &&
+      new Date(form.expires_at) <= new Date()
+    ) {
+      setMessage("Ang billing expiration ay dapat future date.");
+      return;
+    }
+
+    if (editingPaymentPlan === "lifetime" && form.expires_at) {
+      setMessage("Lifetime promotion ay walang expiration date.");
       return;
     }
 
@@ -183,6 +204,12 @@ export default function PromotionsPage() {
         ends_at: form.ends_at
           ? new Date(form.ends_at).toISOString()
           : null,
+        expires_at:
+          editingPaymentPlan === "lifetime"
+            ? null
+            : form.expires_at
+              ? new Date(form.expires_at).toISOString()
+              : null,
         is_active: form.is_active,
       };
 
@@ -216,6 +243,7 @@ export default function PromotionsPage() {
       setForm(emptyForm);
       setImage(null);
       setEditingId(null);
+      setEditingPaymentPlan(null);
 
       await loadPromotions();
     } catch (error: unknown) {
@@ -265,27 +293,38 @@ export default function PromotionsPage() {
       year: "numeric",
       month: "short",
       day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
     });
   }
 
   function getScheduleStatus(promotion: Promotion) {
     const now = new Date();
 
-    if (
-      promotion.starts_at &&
-      new Date(promotion.starts_at) > now
-    ) {
+    if (promotion.starts_at && new Date(promotion.starts_at) > now) {
       return "Scheduled";
     }
 
-    if (
-      promotion.ends_at &&
-      new Date(promotion.ends_at) < now
-    ) {
+    if (promotion.ends_at && new Date(promotion.ends_at) < now) {
       return "Expired";
     }
 
     return "Current";
+  }
+
+  function getBillingStatus(promotion: Promotion) {
+    if (promotion.payment_plan === "lifetime") {
+      return "Lifetime";
+    }
+
+    if (
+      promotion.expires_at &&
+      new Date(promotion.expires_at) <= new Date()
+    ) {
+      return "Expired";
+    }
+
+    return promotion.payment_status || "Not set";
   }
 
   const inputClass =
@@ -309,7 +348,7 @@ export default function PromotionsPage() {
             </h1>
 
             <p className="mt-2 text-sm text-slate-500">
-              Manage approved businesses and advertising promotions.
+              Manage approved businesses, billing validity and advertising promotions.
             </p>
           </div>
 
@@ -433,6 +472,35 @@ export default function PromotionsPage() {
               </div>
             </div>
 
+            {editingPaymentPlan !== "lifetime" && (
+              <div className="rounded-xl border border-pink-200 bg-pink-50 p-4">
+                <label className={labelClass}>
+                  Billing Expiration Date & Time
+                </label>
+                <input
+                  type="datetime-local"
+                  name="expires_at"
+                  value={form.expires_at}
+                  onChange={handleChange}
+                  className={inputClass}
+                />
+                <p className="mt-2 text-xs text-slate-600">
+                  Monthly promotion validity. Puwedeng baguhin ng admin ang expiration date.
+                </p>
+              </div>
+            )}
+
+            {editingPaymentPlan === "lifetime" && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+                <p className="text-sm font-semibold text-emerald-900">
+                  Lifetime Promotion
+                </p>
+                <p className="mt-1 text-xs text-emerald-800">
+                  Walang expiration date ang lifetime promotion.
+                </p>
+              </div>
+            )}
+
             <label className="flex items-center gap-3 text-sm font-medium text-slate-700">
               <input
                 type="checkbox"
@@ -548,6 +616,15 @@ export default function PromotionsPage() {
                     </p>
                     <p>Starts: {formatDate(promotion.starts_at)}</p>
                     <p>Ends: {formatDate(promotion.ends_at)}</p>
+                    <p>
+                      Billing Plan: {promotion.payment_plan || "Not set"}
+                    </p>
+                    <p>
+                      Payment Status: {getBillingStatus(promotion)}
+                    </p>
+                    <p>
+                      Billing Expires: {formatDate(promotion.expires_at)}
+                    </p>
                   </div>
 
                   <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
