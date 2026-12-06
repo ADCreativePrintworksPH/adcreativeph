@@ -296,6 +296,18 @@ export default function AdminPage() {
         },
       ],
     },
+{
+  title: "Click Analytics",
+  description:
+    "Monitor customer clicks, top-performing products and services.",
+  icon: "📈",
+  links: [
+    {
+      name: "View Click Analytics",
+      path: "/admin/analytics",
+    },
+  ],
+},
     {
       title: "Order Monitoring",
       description:

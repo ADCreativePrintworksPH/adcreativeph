@@ -765,17 +765,34 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
                   <p className="mt-1 text-sm font-bold text-emerald-950">{item.release}</p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => chooseMusicPackage(item.name)}
-                  className={`mt-5 block w-full rounded-xl py-3 text-center text-sm font-bold transition ${
-                    item.popular
-                      ? "bg-emerald-950 text-white hover:bg-emerald-900"
-                      : "border border-emerald-900 text-emerald-950 hover:bg-emerald-50"
-                  }`}
-                >
-                  {selectedMusicPackage === item.name ? "Hide Details ↑" : "Select Package →"}
-                </button>
+
+<button
+  type="button"
+  onClick={() => {
+    fetch("/api/track-click", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "ai_music_service",
+        id: item.name,
+      }),
+      keepalive: true,
+    }).catch((error) => {
+      console.error("AI Music click tracking failed:", error);
+    });
+
+    chooseMusicPackage(item.name);
+  }}
+  className={`mt-5 block w-full rounded-xl py-3 text-center text-sm font-bold transition ${
+    item.popular
+      ? "bg-emerald-950 text-white hover:bg-emerald-900"
+      : "border border-emerald-900 text-emerald-950 hover:bg-emerald-50"
+  }`}
+>
+  {selectedMusicPackage === item.name ? "Hide Details ↑" : "Select Package →"}
+</button>
               </article>
             ))}
           </div>
@@ -1294,7 +1311,7 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
         </div>
       </section>
 
-     
+
       {/* DIGITAL PRODUCTS */}
       <section id="apps" className="mx-auto max-w-7xl px-6 py-12 md:py-16">
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
@@ -1392,7 +1409,7 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
 
                     <h3 className="mt-2 text-xl font-black">{app.name}</h3>
 
-                  
+
 
                     {/* PRICES */}
                     <div className="mt-5 border-t border-pink-100 pt-4">
@@ -1492,15 +1509,31 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
                       {isExpanded ? "Hide Product Details ↑" : "View Product Details ↓"}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        window.location.href = `/checkout?id=${encodeURIComponent(app.id)}`;
-                      }}
-                      className="mt-3 w-full rounded-xl bg-emerald-950 py-3 font-bold text-white transition hover:bg-emerald-900"
-                    >
-                      Buy Now →
-                    </button>
+
+<button
+  type="button"
+  onClick={() => {
+    fetch("/api/track-click", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "digital_product",
+        id: app.id,
+      }),
+      keepalive: true,
+    }).catch((error) => {
+      console.error("Digital product click tracking failed:", error);
+    });
+
+    window.location.href = `/checkout?id=${encodeURIComponent(app.id)}`;
+  }}
+  className="mt-3 w-full rounded-xl bg-emerald-950 py-3 font-bold text-white transition hover:bg-emerald-900"
+>
+  Buy Now →
+</button>
+
                   </div>
                 </article>
               );
@@ -1550,9 +1583,31 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
                     <p className="mt-4 text-xl font-black text-emerald-950">
                       ₱{Number(item.price ?? 0).toLocaleString("en-PH")}
                     </p>
-                    <a href={item.affiliate_url} target="_blank" rel="noopener noreferrer" className="mt-4 block rounded-xl bg-emerald-950 py-3 text-center font-bold text-white hover:bg-emerald-900">
-                      View Product →
-                    </a>
+
+<a
+  href={item.affiliate_url}
+  target="_blank"
+  rel="noopener noreferrer"
+  onClick={() => {
+    fetch("/api/track-click", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "affiliate",
+        id: item.id,
+      }),
+      keepalive: true,
+    }).catch((error) => {
+      console.error("Affiliate click tracking failed:", error);
+    });
+  }}
+  className="mt-4 block rounded-xl bg-emerald-950 py-3 text-center font-bold text-white hover:bg-emerald-900"
+>
+  View Product →
+</a>
+
                   </div>
                 </article>
               ))}
@@ -1595,10 +1650,31 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
 
                       <div className="mt-4 flex flex-wrap gap-3">
                         {advisor.messenger_url && (
-                          <a href={advisor.messenger_url} target="_blank" rel="noopener noreferrer" className="rounded-xl bg-emerald-950 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-900">
-                            Message Advisor
-                          </a>
-                        )}
+
+<a
+  href={advisor.messenger_url}
+  target="_blank"
+  rel="noopener noreferrer"
+  onClick={() => {
+    fetch("/api/track-click", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "insurance_advisor",
+        id: advisor.id,
+      }),
+      keepalive: true,
+    }).catch((error) => {
+      console.error("Insurance advisor click tracking failed:", error);
+    });
+  }}
+  className="rounded-xl bg-emerald-950 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-900"
+>
+  Message Advisor
+</a>
+)}
                         {advisor.phone && (
                           <a href={`tel:${advisor.phone}`} className="rounded-xl border border-emerald-800 px-5 py-2.5 text-sm font-bold text-emerald-950 hover:bg-emerald-50">
                             Call Advisor
@@ -1637,9 +1713,31 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
                                   {product.description || "Contact the advisor for more information."}
                                 </p>
                                 {contactUrl && (
-                                  <a href={contactUrl} target="_blank" rel="noopener noreferrer" className="mt-4 block rounded-xl bg-emerald-950 py-3 text-center text-sm font-bold text-white hover:bg-emerald-900">
-                                    Inquire About This Plan →
-                                  </a>
+
+<a
+  href={contactUrl}
+  target="_blank"
+  rel="noopener noreferrer"
+  onClick={() => {
+    fetch("/api/track-click", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "insurance_product",
+        id: product.id,
+      }),
+      keepalive: true,
+    }).catch((error) => {
+      console.error("Insurance product click tracking failed:", error);
+    });
+  }}
+  className="mt-4 block rounded-xl bg-emerald-950 py-3 text-center text-sm font-bold text-white hover:bg-emerald-900"
+>
+  Inquire About This Plan →
+</a>
+
                                 )}
                               </div>
                             </div>
@@ -1682,11 +1780,32 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
                     <h3 className="mt-2 text-xl font-black">{item.title}</h3>
                     <p className="mt-1 text-sm font-semibold text-slate-500">{item.business_name}</p>
                     <p className="mt-3 text-sm leading-6 text-slate-500">{item.description}</p>
-                    {item.destination_url && (
-                      <a href={item.destination_url} target="_blank" rel="noopener noreferrer" className="mt-5 block rounded-xl bg-emerald-950 py-3 text-center font-bold text-white hover:bg-emerald-900">
-                        Visit Business →
-                      </a>
-                    )}
+
+{item.destination_url && (
+  <a
+    href={item.destination_url}
+    target="_blank"
+    rel="noopener noreferrer"
+    onClick={() => {
+      fetch("/api/track-click", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          type: "business_promotion",
+          id: item.id,
+        }),
+        keepalive: true,
+      }).catch((error) => {
+        console.error("Business promotion click tracking failed:", error);
+      });
+    }}
+    className="mt-5 block rounded-xl bg-emerald-950 py-3 text-center font-bold text-white hover:bg-emerald-900"
+  >
+    Visit Business →
+  </a>
+)}
                   </div>
                 </article>
               ))}
@@ -1798,7 +1917,7 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
       </section>
 
       {/* SOCIAL LINKS AND FOOTER */}
-      
+
       {/* SOCIAL LINKS AND FOOTER */}
       <footer id="about" className="border-t border-pink-100 bg-white px-6 py-12">
         <div className="mx-auto max-w-7xl">
