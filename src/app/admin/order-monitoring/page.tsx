@@ -169,10 +169,20 @@ export default function OrderMonitoringPage() {
     dateTo,
   ]);
 
-  const totalAmount = filteredOrders.reduce(
-    (sum, order) => sum + order.amount,
-    0
-  );
+const totalAmount = filteredOrders
+  .filter((order) => {
+    const payment = order.paymentStatus.toLowerCase();
+    const delivery = order.deliveryStatus.toLowerCase();
+
+    return (
+      payment === "paid" ||
+      payment === "approved" ||
+      payment === "completed" ||
+      delivery === "completed" ||
+      delivery === "final"
+    );
+  })
+  .reduce((sum, order) => sum + order.amount, 0);
 
   const digitalCount = orders.filter(
     (order) => order.orderType === "Digital Product"

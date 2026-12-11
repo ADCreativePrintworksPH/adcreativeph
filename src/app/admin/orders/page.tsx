@@ -170,27 +170,33 @@ export default function OrdersPage() {
       return;
     }
 
-    // REJECT ORDER
-    const supabase = createClient();
+    // REJECT ORDER THROUGH SECURE API
+try {
+  setMessage("Rejecting order...");
 
-    const { error } = await supabase
-      .from("orders")
-      .update({
-        status: "rejected",
-        paid_at: null,
-      })
-      .eq("id", orderId)
-      .eq("status", "pending");
+  const response = await fetch("/api/reject-order", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      order_id: orderId,
+    }),
+  });
 
-    if (error) {
-      setMessage("Update failed: " + error.message);
-      return;
-    }
+  const result = await response.json();
 
-    await loadOrders();
-    setMessage("Order rejected.");
+  if (!response.ok) {
+    setMessage(result.error || "Unable to reject order.");
+    return;
   }
 
+  await loadOrders();
+  setMessage("Order rejected successfully.");
+} catch {
+  setMessage("Unable to connect to rejection server.");
+}
+}
   // RESEND DELIVERY EMAIL FOR ALREADY PAID ORDERS
   async function resendDeliveryEmail(orderId: string) {
     const confirmed = window.confirm(
