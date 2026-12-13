@@ -237,6 +237,7 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
   const [musicOrderTotal, setMusicOrderTotal] = useState<number | null>(null);
 const [musicReleaseForm, setMusicReleaseForm] =
   useState<MusicReleaseForm>(initialMusicReleaseForm);
+const [showMusicReleaseForm, setShowMusicReleaseForm] = useState(false);
 
 const [musicReleaseLoading, setMusicReleaseLoading] = useState(false);
 const [musicReleaseError, setMusicReleaseError] = useState("");
@@ -590,6 +591,7 @@ function chooseMusicReleasePackage(packageName: string) {
   );
 
   if (!selected) return;
+setShowMusicReleaseForm(true);
 
   setMusicReleaseForm((previous) => ({
     ...previous,
@@ -1660,48 +1662,58 @@ if (uploadError) {
             ))}
           </div>
 
-          <form onSubmit={submitMusicReleaseOrder} className="mt-10 space-y-8">
-            <div>
-              <h3 className="text-xl font-black">Customer Information</h3>
-              <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <input
-                  required
-                  value={musicReleaseForm.customer_name}
-                  onChange={(e) =>
-                    setMusicReleaseForm((p) => ({
-                      ...p,
-                      customer_name: e.target.value,
-                    }))
-                  }
-                  placeholder="Full name"
-                  className="rounded-xl border border-pink-200 px-4 py-3 outline-none focus:border-emerald-700"
-                />
-                <input
-  type="email"
-  required
-  value={musicReleaseForm.release_email}
-  onChange={(e) =>
-    setMusicReleaseForm((previous) => ({
-      ...previous,
-      release_email: e.target.value,
-    }))
-  }
-  className="rounded-xl border border-pink-200 px-4 py-3"
-  placeholder="Email for DistroKid invitation and release updates"
-/>
-                <input
-                  value={musicReleaseForm.customer_phone}
-                  onChange={(e) =>
-                    setMusicReleaseForm((p) => ({
-                      ...p,
-                      customer_phone: e.target.value,
-                    }))
-                  }
-                  placeholder="Contact number"
-                  className="rounded-xl border border-pink-200 px-4 py-3 outline-none focus:border-emerald-700"
-                />
-              </div>
-            </div>
+         
+{showMusicReleaseForm && (
+  <form
+    onSubmit={submitMusicReleaseOrder}
+    className="mt-10 space-y-8"
+  >
+    <div>
+      <h3 className="text-xl font-black">
+        Customer Information
+      </h3>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        <input
+          required
+          value={musicReleaseForm.customer_name}
+          onChange={(e) =>
+            setMusicReleaseForm((p) => ({
+              ...p,
+              customer_name: e.target.value,
+            }))
+          }
+          placeholder="Full name"
+          className="rounded-xl border border-pink-200 px-4 py-3 outline-none focus:border-emerald-700"
+        />
+
+        <input
+          type="email"
+          required
+          value={musicReleaseForm.release_email}
+          onChange={(e) =>
+            setMusicReleaseForm((previous) => ({
+              ...previous,
+              release_email: e.target.value,
+            }))
+          }
+          className="rounded-xl border border-pink-200 px-4 py-3"
+          placeholder="Email for DistroKid invitation and release updates"
+        />
+
+        <input
+          value={musicReleaseForm.customer_phone}
+          onChange={(e) =>
+            setMusicReleaseForm((p) => ({
+              ...p,
+              customer_phone: e.target.value,
+            }))
+          }
+          placeholder="Contact number"
+          className="rounded-xl border border-pink-200 px-4 py-3 outline-none focus:border-emerald-700"
+        />
+      </div>
+    </div>
 
             
 <div>
@@ -2032,6 +2044,7 @@ if (uploadError) {
               </p>
             )}
           </form>
+        )}
         </div>
       </section>
 
