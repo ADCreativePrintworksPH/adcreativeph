@@ -1764,9 +1764,45 @@ if (uploadError) {
                     key={index}
                     className="rounded-2xl border border-pink-100 bg-pink-50/30 p-5"
                   >
-                    <h4 className="mb-4 font-bold text-emerald-900">
-                      Track {index + 1}
-                    </h4>
+                    
+<h4 className="mb-4 font-bold text-emerald-900">
+  Track {index + 1}
+</h4>
+
+{index > 0 && (
+  <label className="mb-4 flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">
+    <input
+      type="checkbox"
+      className="h-4 w-4 accent-emerald-600"
+      onChange={(e) => {
+        if (!e.target.checked) return;
+
+        setMusicReleaseForm((previous) => {
+          const source = previous.tracks[index - 1];
+
+          return {
+            ...previous,
+            tracks: previous.tracks.map((item, trackIndex) =>
+              trackIndex === index
+                ? {
+                    ...item,
+                    songwriter_names: source.songwriter_names,
+                    composer_names: source.composer_names,
+                    lyricist_names: source.lyricist_names,
+                    producer_credits: source.producer_credits,
+                    featured_artist: source.featured_artist,
+                    other_credits: source.other_credits,
+                  }
+                : item
+            ),
+          };
+        });
+      }}
+    />
+    Use credits from Track {index}
+  </label>
+)}
+
 
                     <div className="grid gap-4 md:grid-cols-2">
                       <input
