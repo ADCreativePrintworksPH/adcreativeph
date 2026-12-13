@@ -172,30 +172,41 @@ export default function AdminPage() {
   }
 
   async function openNotification(notification: AdminNotification) {
-    setShowNotifications(false);
+  setShowNotifications(false);
 
-    if (notification.type === "new_music_order") {
-      const match = notification.message.match(
-        /Order ID:\s*([0-9a-f-]{36})/i
-      );
+  const type = notification.type.toLowerCase();
 
-      const orderId = notification.order_id || match?.[1];
+  const match = notification.message.match(
+    /Order ID:\s*([0-9a-f-]{36})/i
+  );
 
-      if (orderId) {
-        router.push(
-          `/admin/music-orders?orderId=${encodeURIComponent(orderId)}`
-        );
-      } else {
-        router.push("/admin/music-orders");
-      }
-    } else if (notification.order_id) {
-      router.push("/admin/orders");
-    }
+  const orderId = notification.order_id || match?.[1];
 
-    if (!notification.is_read) {
-      void markAsRead(notification.id);
-    }
+  if (
+    type.includes("release") ||
+    type === "new_music_release_order"
+  ) {
+    router.push(
+      orderId
+        ? `/admin/music-release-orders?orderId=${encodeURIComponent(orderId)}`
+        : "/admin/music-release-orders"
+    );
+  } else if (type === "new_music_order") {
+    router.push(
+      orderId
+        ? `/admin/music-orders?orderId=${encodeURIComponent(orderId)}`
+        : "/admin/music-orders"
+    );
+  } else if (orderId) {
+    router.push(
+      `/admin/orders?orderId=${encodeURIComponent(orderId)}`
+    );
   }
+
+  if (!notification.is_read) {
+    void markAsRead(notification.id);
+  }
+}
 
   function formatNotificationDate(date: string) {
     return new Date(date).toLocaleString("en-PH", {
@@ -297,6 +308,19 @@ export default function AdminPage() {
         },
       ],
     },
+
+{
+  title: "Music Release Only",
+  description:
+    "Manage music distribution orders, customer audio files, royalty arrangements and payments.",
+  icon: "🎧",
+  links: [
+    {
+      name: "Manage Music Release Orders",
+      path: "/admin/music-release-orders",
+    },
+  ],
+},
     {
       title: "Click Analytics",
       description:

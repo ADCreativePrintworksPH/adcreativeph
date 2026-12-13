@@ -52,21 +52,53 @@ export async function GET() {
 
     const supabase = getAdminClient();
 
-    const [digitalResult, musicResult] = await Promise.all([
-      supabase.from("orders").select("*").order("created_at", { ascending: false }),
-      supabase.from("music_orders").select("*").order("created_at", { ascending: false }),
-    ]);
+    const [digitalResult, musicResult, releaseResult] =
+      await Promise.all([
+        supabase
+          .from("orders")
+          .select("*")
+          .order("created_at", { ascending: false }),
+
+        supabase
+          .from("music_orders")
+          .select("*")
+          .order("created_at", { ascending: false }),
+
+        supabase
+          .from("music_release_orders")
+          .select("*")
+          .order("created_at", { ascending: false }),
+      ]);
 
     if (digitalResult.error) {
       return NextResponse.json(
-        { error: "Unable to load Digital Product orders: " + digitalResult.error.message },
+        {
+          error:
+            "Unable to load Digital Product orders: " +
+            digitalResult.error.message,
+        },
         { status: 500 }
       );
     }
 
     if (musicResult.error) {
       return NextResponse.json(
-        { error: "Unable to load AI Music orders: " + musicResult.error.message },
+        {
+          error:
+            "Unable to load AI Music orders: " +
+            musicResult.error.message,
+        },
+        { status: 500 }
+      );
+    }
+
+    if (releaseResult.error) {
+      return NextResponse.json(
+        {
+          error:
+            "Unable to load Music Release Only orders: " +
+            releaseResult.error.message,
+        },
         { status: 500 }
       );
     }
@@ -99,7 +131,28 @@ export async function GET() {
       createdAt: order.created_at ?? "",
     }));
 
-    const orders = [...digitalOrders, ...musicOrders].sort((a, b) => {
+    const releaseOrders = (releaseResult.data ?? []).map((order) => ({
+      id: String(order.id),
+      orderType: "Music Release Only",
+      customerName: order.customer_name ?? "",
+      customerEmail: order.customer_email ?? "",
+      releaseEmail: order.release_email ?? "",
+      itemName: `${Number(order.song_count ?? 0)} Song Release`,
+      packageName: order.package_name ?? "",
+      amount: Number(order.package_price ?? 0),
+      paymentMethod: String(order.payment_method ?? ""),
+      paymentStatus: String(order.payment_status ?? "unknown").toLowerCase(),
+      deliveryStatus: String(order.delivery_status ?? "pending").toLowerCase(),
+      orderStatus: String(order.status ?? "pending").toLowerCase(),
+      artistIdentity: order.artist_identity ?? "Pending Assignment",
+      createdAt: order.created_at ?? "",
+    }));
+
+    const orders = [
+      ...digitalOrders,
+      ...musicOrders,
+      ...releaseOrders,
+    ].sort((a, b) => {
       const dateA = new Date(a.createdAt).getTime() || 0;
       const dateB = new Date(b.createdAt).getTime() || 0;
       return dateB - dateA;
@@ -117,7 +170,10 @@ export async function GET() {
 
     return NextResponse.json(
       {
-        error: error instanceof Error ? error.message : "Unable to load order records.",
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unable to load order records.",
       },
       { status: 500 }
     );

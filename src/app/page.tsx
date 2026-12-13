@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { Upload } from "tus-js-client";
 import { createClient } from "@/Lib/supabase/Client";
 
 const supabase = createClient();
@@ -85,7 +86,35 @@ type MusicOrderForm = {
   release_method: string;
   royalty_option: string;
 };
+type MusicReleaseTrack = {
+  song_title: string;
+  version: string;
+  genre: string;
+  language: string;
+  is_explicit: boolean;
+  target_release_date: string;
+  previous_release_info: string;
+  songwriter_names: string;
+  composer_names: string;
+  lyricist_names: string;
+  producer_credits: string;
+  other_credits: string;
+  featured_artist: string;
+  lyrics: string;
+};
 
+type MusicReleaseForm = {
+  customer_name: string;
+  release_email: string;
+  customer_phone: string;
+  package_name: string;
+  royalty_option: "client_80_adcreative_20" | "split_50_50";
+  google_drive_url: string;
+  artwork_brief: string;
+  artwork_reference_urls: string;
+  tracks: MusicReleaseTrack[];
+  terms_accepted: boolean;
+};
 const musicPackages = [
   {
     name: "Basic AI Song",
@@ -144,6 +173,47 @@ const initialMusicOrder: MusicOrderForm = {
   royalty_option: "client_100",
 };
 
+
+const musicReleaseOnlyPackages = [
+  { name: "1 Song", song_count: 1, price: 250 },
+  { name: "3 Songs", song_count: 3, price: 699 },
+  { name: "5 Songs", song_count: 5, price: 999 },
+  { name: "8 Songs", song_count: 8, price: 1499 },
+  { name: "10 Songs", song_count: 10, price: 1799 },
+  { name: "12 Songs", song_count: 12, price: 1999 },
+];
+
+const createEmptyReleaseTrack = (): MusicReleaseTrack => ({
+  song_title: "",
+  version: "",
+  genre: "",
+  language: "English",
+  is_explicit: false,
+  target_release_date: "",
+  previous_release_info: "",
+  songwriter_names: "",
+  composer_names: "",
+  lyricist_names: "",
+  producer_credits: "",
+  other_credits: "",
+  featured_artist: "",
+  lyrics: "",
+});
+
+const initialMusicReleaseForm: MusicReleaseForm = {
+  customer_name: "",
+  release_email: "",
+  customer_phone: "",
+  package_name: "1 Song",
+  royalty_option: "client_80_adcreative_20",
+  google_drive_url: "",
+  artwork_brief: "",
+  artwork_reference_urls: "",
+  tracks: [createEmptyReleaseTrack()],
+  terms_accepted: false,
+};
+
+
 export default function Home() {
   const [apps, setApps] = useState<App[]>([]);
   const [affiliates, setAffiliates] = useState<Affiliate[]>([]);
@@ -165,6 +235,14 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
   const [musicOrderError, setMusicOrderError] = useState("");
   const [musicOrderReference, setMusicOrderReference] = useState("");
   const [musicOrderTotal, setMusicOrderTotal] = useState<number | null>(null);
+const [musicReleaseForm, setMusicReleaseForm] =
+  useState<MusicReleaseForm>(initialMusicReleaseForm);
+
+const [musicReleaseLoading, setMusicReleaseLoading] = useState(false);
+const [musicReleaseError, setMusicReleaseError] = useState("");
+const [musicReleaseMessage, setMusicReleaseMessage] = useState("");
+const [musicReleaseAudioFile, setMusicReleaseAudioFile] =
+  useState<File | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -503,6 +581,234 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
       );
     } finally {
       setMusicOrderLoading(false);
+    }
+  }
+// MUSIC RELEASE ONLY - SELECT PACKAGE
+function chooseMusicReleasePackage(packageName: string) {
+  const selected = musicReleaseOnlyPackages.find(
+    (item) => item.name === packageName
+  );
+
+  if (!selected) return;
+
+  setMusicReleaseForm((previous) => ({
+    ...previous,
+    package_name: packageName,
+    tracks: Array.from(
+      { length: selected.song_count },
+      (_, index) =>
+        previous.tracks[index] ?? createEmptyReleaseTrack()
+    ),
+  }));
+
+  setMusicReleaseAudioFile(null);
+  setMusicReleaseError("");
+  setMusicReleaseMessage("");
+}
+
+// MUSIC RELEASE ONLY - UPDATE TRACK
+function updateMusicReleaseTrack(
+  index: number,
+  field: keyof MusicReleaseTrack,
+  value: string | boolean
+) {
+  setMusicReleaseForm((previous) => ({
+    ...previous,
+    tracks: previous.tracks.map((track, trackIndex) =>
+      trackIndex === index
+        ? { ...track, [field]: value }
+        : track
+    ),
+  }));
+}
+
+  // MUSIC RELEASE ONLY - SUBMIT ORDER
+  async function submitMusicReleaseOrder(
+    e: FormEvent<HTMLFormElement>
+  ) {
+    e.preventDefault();
+
+    setMusicReleaseLoading(true);
+    setMusicReleaseError("");
+    setMusicReleaseMessage("");
+
+    try {
+      if (!currentUser?.email) {
+        throw new Error("Please log in to your verified customer account.");
+      }
+
+      if (!musicReleaseForm.customer_name.trim()) {
+        throw new Error("Please enter your full name.");
+      }
+
+      const selectedPackage = musicReleaseOnlyPackages.find(
+        (item) => item.name === musicReleaseForm.package_name
+      );
+
+      if (!selectedPackage) {
+        throw new Error("Please select a valid package.");
+      }
+
+      if (
+        musicReleaseForm.tracks.length !== selectedPackage.song_count
+      ) {
+        throw new Error("Please complete all track information.");
+      }
+
+      for (let index = 0; index < musicReleaseForm.tracks.length; index++) {
+        const track = musicReleaseForm.tracks[index];
+
+        if (
+          !track.song_title.trim() ||
+          !track.genre.trim() ||
+          !track.language.trim() ||
+          !track.songwriter_names.trim()
+        ) {
+          throw new Error(
+            `Please complete the required information for Track ${index + 1}.`
+          );
+        }
+      }
+
+      const isSingleSong = selectedPackage.song_count === 1;
+
+      if (isSingleSong && !musicReleaseAudioFile) {
+        throw new Error("Please select your finished audio file.");
+      }
+
+      if (!isSingleSong) {
+        const driveUrl = musicReleaseForm.google_drive_url.trim();
+
+        if (!/^https:\/\/drive\.google\.com\/drive\/folders\/[^/?#]+/.test(driveUrl)) {
+          throw new Error("Please provide a valid Google Drive folder link.");
+        }
+      }
+
+      if (!musicReleaseForm.terms_accepted) {
+        throw new Error("Please accept the Music Release Only terms.");
+      }
+
+      const audioFile = musicReleaseAudioFile;
+
+      const payload = {
+        customer_name: musicReleaseForm.customer_name.trim(),
+        customer_phone: musicReleaseForm.customer_phone.trim(),
+        release_email: musicReleaseForm.release_email.trim().toLowerCase(),
+        package_name: musicReleaseForm.package_name,
+        royalty_option: musicReleaseForm.royalty_option,
+        google_drive_url: musicReleaseForm.google_drive_url.trim(),
+        artwork_brief: musicReleaseForm.artwork_brief.trim(),
+        artwork_reference_urls:
+          musicReleaseForm.artwork_reference_urls
+            .split(/[\n,]+/)
+            .map((url) => url.trim())
+            .filter(Boolean),
+        terms_accepted: true,
+        tracks: musicReleaseForm.tracks.map((track) => ({
+          ...track,
+          ...(isSingleSong && audioFile
+            ? {
+                file_name: audioFile.name,
+                file_size: audioFile.size,
+                content_type: audioFile.type,
+              }
+            : {}),
+        })),
+      };
+
+      // CREATE ORDER
+      const response = await fetch("/api/create-music-release-order", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success || !result.order_id) {
+        throw new Error(
+          result.error || "Unable to create your Music Release order."
+        );
+      }
+
+      // SINGLE SONG - SECURE AUDIO UPLOAD
+      if (isSingleSong && audioFile) {
+        const { data: sessionData, error: sessionError } =
+          await supabase.auth.getSession();
+
+        if (sessionError || !sessionData.session?.access_token) {
+          throw new Error("Your login session expired. Please log in again.");
+        }
+
+        const uploadRequest = async (
+          action: "prepare_upload" | "complete_upload",
+          extra: Record<string, unknown> = {}
+        ) => {
+          const uploadResponse = await fetch("/api/music-release-upload", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              action,
+              order_id: result.order_id,
+              track_number: 1,
+              ...extra,
+            }),
+          });
+
+          const uploadResult = await uploadResponse.json();
+
+          if (!uploadResponse.ok || !uploadResult.success) {
+            throw new Error(
+              uploadResult.error || "Audio upload verification failed."
+            );
+          }
+
+          return uploadResult;
+        };
+
+        const prepared = await uploadRequest("prepare_upload", {
+          file_name: audioFile.name,
+          file_size: audioFile.size,
+          content_type: audioFile.type,
+        });
+
+        const { error: uploadError } = await supabase.storage
+  .from(prepared.bucket)
+  .uploadToSignedUrl(
+    prepared.path,
+    prepared.token,
+    audioFile,
+    {
+      contentType: prepared.content_type,
+      cacheControl: "3600",
+    }
+  );
+
+if (uploadError) {
+  throw new Error(`Audio upload failed: ${uploadError.message}`);
+}
+
+        await uploadRequest("complete_upload", {
+          file_size: audioFile.size,
+        });
+      }
+
+      // REDIRECT TO SEPARATE MUSIC RELEASE PAYMENT PAGE
+      window.location.href =
+        `/music-release-payment?order_id=${encodeURIComponent(result.order_id)}`;
+
+    } catch (error) {
+      setMusicReleaseError(
+        error instanceof Error
+          ? error.message
+          : "An unexpected error occurred."
+      );
+    } finally {
+      setMusicReleaseLoading(false);
     }
   }
 
@@ -1308,6 +1614,414 @@ const [selectedGalleryImages, setSelectedGalleryImages] = useState<Record<string
             approval and platform requirements. Copyright and ownership arrangements
             must be agreed in writing.
           </p>
+        </div>
+      </section>
+
+      {/* MUSIC RELEASE ONLY */}
+      <section
+        id="music-release"
+        className="mx-auto max-w-7xl px-6 py-16"
+      >
+        <div className="rounded-3xl border border-pink-100 bg-white p-6 shadow-lg md:p-10">
+          <div className="text-center">
+            <p className="text-sm font-bold uppercase tracking-widest text-emerald-800">
+              ADCreativePH Music Services
+            </p>
+            <h2 className="mt-3 text-3xl font-black md:text-4xl">
+              Music Release Only
+            </h2>
+            <p className="mx-auto mt-4 max-w-2xl text-slate-500">
+              Let your music reach streaming platforms. We prepare your
+              cover artwork, metadata, and distribution submission.
+              You provide the finished songs.
+            </p>
+          </div>
+
+          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {musicReleaseOnlyPackages.map((pkg) => (
+              <button
+                key={pkg.name}
+                type="button"
+                onClick={() => chooseMusicReleasePackage(pkg.name)}
+                className={`rounded-2xl border p-5 text-left transition ${
+                  musicReleaseForm.package_name === pkg.name
+                    ? "border-emerald-700 bg-emerald-50 ring-2 ring-emerald-700"
+                    : "border-pink-100 bg-white hover:border-emerald-500"
+                }`}
+              >
+                <p className="font-bold text-slate-800">{pkg.name}</p>
+                <p className="mt-2 text-2xl font-black text-emerald-800">
+                  ₱{pkg.price.toLocaleString("en-PH")}
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  {pkg.song_count} {pkg.song_count === 1 ? "song" : "songs"}
+                </p>
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={submitMusicReleaseOrder} className="mt-10 space-y-8">
+            <div>
+              <h3 className="text-xl font-black">Customer Information</h3>
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <input
+                  required
+                  value={musicReleaseForm.customer_name}
+                  onChange={(e) =>
+                    setMusicReleaseForm((p) => ({
+                      ...p,
+                      customer_name: e.target.value,
+                    }))
+                  }
+                  placeholder="Full name"
+                  className="rounded-xl border border-pink-200 px-4 py-3 outline-none focus:border-emerald-700"
+                />
+                <input
+  type="email"
+  required
+  value={musicReleaseForm.release_email}
+  onChange={(e) =>
+    setMusicReleaseForm((previous) => ({
+      ...previous,
+      release_email: e.target.value,
+    }))
+  }
+  className="rounded-xl border border-pink-200 px-4 py-3"
+  placeholder="Email for DistroKid invitation and release updates"
+/>
+                <input
+                  value={musicReleaseForm.customer_phone}
+                  onChange={(e) =>
+                    setMusicReleaseForm((p) => ({
+                      ...p,
+                      customer_phone: e.target.value,
+                    }))
+                  }
+                  placeholder="Contact number"
+                  className="rounded-xl border border-pink-200 px-4 py-3 outline-none focus:border-emerald-700"
+                />
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-xl font-black">Royalty Sharing</h3>
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <label className="flex cursor-pointer gap-3 rounded-xl border border-pink-200 p-4">
+                  <input
+                    type="radio"
+                    name="music-release-royalty"
+                    checked={
+                      musicReleaseForm.royalty_option ===
+                      "client_80_adcreative_20"
+                    }
+                    onChange={() =>
+                      setMusicReleaseForm((p) => ({
+                        ...p,
+                        royalty_option: "client_80_adcreative_20",
+                      }))
+                    }
+                  />
+                  <span>
+                    <strong>80% Client / 20% ADCreativePH</strong>
+                    <span className="block text-sm text-slate-500">
+                      Royalty-sharing arrangement
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex cursor-pointer gap-3 rounded-xl border border-pink-200 p-4">
+                  <input
+                    type="radio"
+                    name="music-release-royalty"
+                    checked={
+                      musicReleaseForm.royalty_option === "split_50_50"
+                    }
+                    onChange={() =>
+                      setMusicReleaseForm((p) => ({
+                        ...p,
+                        royalty_option: "split_50_50",
+                      }))
+                    }
+                  />
+                  <span>
+                    <strong>50% Client / 50% ADCreativePH</strong>
+                    <span className="block text-sm text-slate-500">
+                      Equal royalty-sharing arrangement
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-xl font-black">
+                Song Information ({musicReleaseForm.tracks.length} tracks)
+              </h3>
+
+              <div className="mt-4 space-y-6">
+                {musicReleaseForm.tracks.map((track, index) => (
+                  <div
+                    key={index}
+                    className="rounded-2xl border border-pink-100 bg-pink-50/30 p-5"
+                  >
+                    <h4 className="mb-4 font-bold text-emerald-900">
+                      Track {index + 1}
+                    </h4>
+
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <input
+                        required
+                        value={track.song_title ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "song_title", e.target.value)
+                        }
+                        placeholder="Song title *"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        value={track.version ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "version", e.target.value)
+                        }
+                        placeholder="Version (optional)"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        required
+                        value={track.genre ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "genre", e.target.value)
+                        }
+                        placeholder="Genre *"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        required
+                        value={track.language ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "language", e.target.value)
+                        }
+                        placeholder="Language *"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        required
+                        value={track.songwriter_names ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "songwriter_names", e.target.value)
+                        }
+                        placeholder="Songwriter name(s) *"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        value={track.composer_names ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "composer_names", e.target.value)
+                        }
+                        placeholder="Composer name(s)"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        value={track.lyricist_names ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "lyricist_names", e.target.value)
+                        }
+                        placeholder="Lyricist name(s)"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        value={track.producer_credits ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "producer_credits", e.target.value)
+                        }
+                        placeholder="Producer credits"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        value={track.featured_artist ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "featured_artist", e.target.value)
+                        }
+                        placeholder="Featured artist (optional)"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <input
+                        value={track.other_credits ?? ""}
+                        onChange={(e) =>
+                          updateMusicReleaseTrack(index, "other_credits", e.target.value)
+                        }
+                        placeholder="Other credits"
+                        className="rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      />
+                      <label className="text-sm text-slate-600">
+                        Target release date
+                        <input
+                          type="date"
+                          value={track.target_release_date ?? ""}
+                          onChange={(e) =>
+                            updateMusicReleaseTrack(index, "target_release_date", e.target.value)
+                          }
+                          className="mt-1 w-full rounded-xl border border-pink-200 bg-white px-4 py-3"
+                        />
+                      </label>
+                      <label className="flex items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={track.is_explicit ?? false}
+                          onChange={(e) =>
+                            updateMusicReleaseTrack(index, "is_explicit", e.target.checked)
+                          }
+                        />
+                        Contains explicit content
+                      </label>
+                    </div>
+
+                    <textarea
+                      value={track.previous_release_info ?? ""}
+                      onChange={(e) =>
+                        updateMusicReleaseTrack(index, "previous_release_info", e.target.value)
+                      }
+                      placeholder="Previous release information (if any)"
+                      className="mt-4 w-full rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      rows={2}
+                    />
+
+                    <textarea
+                      value={track.lyrics ?? ""}
+                      onChange={(e) =>
+                        updateMusicReleaseTrack(index, "lyrics", e.target.value)
+                      }
+                      placeholder="Lyrics (optional)"
+                      className="mt-4 w-full rounded-xl border border-pink-200 bg-white px-4 py-3"
+                      rows={3}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {musicReleaseForm.tracks.length === 1 ? (
+              <div>
+                <h3 className="text-xl font-black">Upload Finished Audio</h3>
+                <p className="mt-2 text-sm text-slate-500">
+                  MP3, WAV, M4A, AAC, or FLAC. Maximum 50MB.
+                </p>
+                <input
+  key="single-audio-upload"
+  type="file"
+                  accept=".mp3,.wav,.m4a,.aac,.flac,audio/*"
+                  onChange={(e) =>
+                    setMusicReleaseAudioFile(e.target.files?.[0] || null)
+                  }
+                  className="mt-4 block w-full rounded-xl border border-pink-200 p-3"
+                />
+                {musicReleaseAudioFile && (
+                  <p className="mt-2 text-sm text-emerald-800">
+                    Selected: {musicReleaseAudioFile.name}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div>
+                <h3 className="text-xl font-black">Google Drive Folder Link</h3>
+                <p className="mt-2 text-sm text-slate-500">
+                  Upload all finished songs to one Google Drive folder.
+                  Set sharing to Anyone with the link – Viewer.
+                </p>
+                <input
+  key="bulk-google-drive-url"
+  type="url"
+                  required
+                  value={musicReleaseForm.google_drive_url}
+                  onChange={(e) =>
+                    setMusicReleaseForm((p) => ({
+                      ...p,
+                      google_drive_url: e.target.value,
+                    }))
+                  }
+                  placeholder="https://drive.google.com/drive/folders/..."
+                  className="mt-4 w-full rounded-xl border border-pink-200 px-4 py-3"
+                />
+              </div>
+            )}
+
+            <div>
+              <h3 className="text-xl font-black">Cover Artwork Brief</h3>
+              <textarea
+                value={musicReleaseForm.artwork_brief}
+                onChange={(e) =>
+                  setMusicReleaseForm((p) => ({
+                    ...p,
+                    artwork_brief: e.target.value,
+                  }))
+                }
+                placeholder="Describe your desired cover artwork..."
+                className="mt-4 w-full rounded-xl border border-pink-200 px-4 py-3"
+                rows={3}
+              />
+              <textarea
+                value={musicReleaseForm.artwork_reference_urls}
+                onChange={(e) =>
+                  setMusicReleaseForm((p) => ({
+                    ...p,
+                    artwork_reference_urls: e.target.value,
+                  }))
+                }
+                placeholder="Reference image URLs (optional, one per line)"
+                className="mt-4 w-full rounded-xl border border-pink-200 px-4 py-3"
+                rows={2}
+              />
+            </div>
+
+            <label className="flex items-start gap-3 text-sm text-slate-600">
+              <input
+                type="checkbox"
+                checked={musicReleaseForm.terms_accepted}
+                onChange={(e) =>
+                  setMusicReleaseForm((p) => ({
+                    ...p,
+                    terms_accepted: e.target.checked,
+                  }))
+                }
+                className="mt-1"
+              />
+              <span>
+                I confirm that I own or have permission to distribute all
+                submitted music and materials. I agree to the royalty-sharing
+                arrangement and understand that copyright ownership is not
+                transferred by this agreement. Distribution approval and
+                release dates are subject to platform review.
+              </span>
+            </label>
+
+            {musicReleaseError && (
+              <p className="rounded-xl bg-red-50 p-4 text-sm text-red-700">
+                {musicReleaseError}
+              </p>
+            )}
+
+            {musicReleaseMessage && (
+              <p className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800">
+                {musicReleaseMessage}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={musicReleaseLoading || !currentUser?.email}
+              className="w-full rounded-xl bg-emerald-800 px-6 py-4 font-bold text-white transition hover:bg-emerald-900 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {musicReleaseLoading
+                ? "Processing Order..."
+                : "Continue to Payment"}
+            </button>
+
+            {!currentUser?.email && (
+              <p className="text-center text-sm text-slate-500">
+                Please log in using your verified customer account to order.
+              </p>
+            )}
+          </form>
         </div>
       </section>
 

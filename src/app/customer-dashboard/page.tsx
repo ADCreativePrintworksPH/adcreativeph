@@ -32,6 +32,21 @@ type MusicOrder = {
   paid_at: string | null;
 };
 
+type MusicReleaseOrder = {
+  id: string;
+  package_name: string;
+  song_count: number;
+  package_price: number;
+  artist_identity: string;
+  payment_status: string;
+  payment_method: string | null;
+  status: string;
+  delivery_status: string;
+  hyperfollow_url: string | null;
+  delivered_at: string | null;
+  created_at: string;
+};
+
 function formatDate(date: string) {
   return new Date(date).toLocaleString("en-PH");
 }
@@ -47,6 +62,8 @@ function statusStyle(status: string) {
     case "paid":
     case "sent":
     case "ready":
+    case "delivered":
+    case "completed":
       return "bg-emerald-100 text-emerald-800";
 
     case "rejected":
@@ -81,6 +98,9 @@ export default function CustomerDashboard() {
 
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [musicOrders, setMusicOrders] = useState<MusicOrder[]>([]);
+  const [musicReleaseOrders, setMusicReleaseOrders] = useState<
+    MusicReleaseOrder[]
+  >([]);
 
   const [message, setMessage] = useState("");
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -108,17 +128,29 @@ export default function CustomerDashboard() {
         .eq("user_id", userId)
         .order("created_at", { ascending: false });
 
-    if (digitalError) {
-      setOrders([]);
-    } else {
-      setOrders((digitalData || []) as CustomerOrder[]);
-    }
+    // MUSIC RELEASE ONLY ORDERS
+    const { data: releaseData, error: releaseError } =
+      await supabase
+        .from("music_release_orders")
+        .select(
+          "id, package_name, song_count, package_price, artist_identity, payment_status, payment_method, status, delivery_status, hyperfollow_url, delivered_at, created_at"
+        )
+        .eq("user_id", userId)
+        .order("created_at", { ascending: false });
 
-    if (musicError) {
-      setMusicOrders([]);
-    } else {
-      setMusicOrders((musicData || []) as MusicOrder[]);
-    }
+    setOrders(
+      digitalError ? [] : ((digitalData || []) as CustomerOrder[])
+    );
+
+    setMusicOrders(
+      musicError ? [] : ((musicData || []) as MusicOrder[])
+    );
+
+    setMusicReleaseOrders(
+      releaseError
+        ? []
+        : ((releaseData || []) as MusicReleaseOrder[])
+    );
 
     const errors = [];
 
@@ -128,6 +160,10 @@ export default function CustomerDashboard() {
 
     if (musicError) {
       errors.push("AI Music: " + musicError.message);
+    }
+
+    if (releaseError) {
+      errors.push("Music Release Only: " + releaseError.message);
     }
 
     setMessage(
@@ -186,19 +222,14 @@ export default function CustomerDashboard() {
       }
 
       setCustomerEmail(user.email || "");
-      setCustomerName(
-        user.user_metadata?.full_name || "Customer"
-      );
+      setCustomerName(user.user_metadata?.full_name || "Customer");
 
       // LINK VERIFIED GUEST ORDERS TO THIS ACCOUNT
       if (user.email && user.email_confirmed_at) {
         try {
-          const response = await fetch(
-            "/api/link-customer-orders",
-            {
-              method: "POST",
-            }
-          );
+          const response = await fetch("/api/link-customer-orders", {
+            method: "POST",
+          });
 
           if (!response.ok) {
             console.error(
@@ -216,7 +247,6 @@ export default function CustomerDashboard() {
 
       if (!mounted) return;
 
-      // LOAD ORDERS AFTER LINKING
       await loadOrders(user.id);
 
       if (!mounted) return;
@@ -277,11 +307,17 @@ export default function CustomerDashboard() {
   }
 
   // SUMMARY COUNTS
-  const totalOrders = orders.length + musicOrders.length;
+  const totalOrders =
+    orders.length + musicOrders.length + musicReleaseOrders.length;
 
   const pendingCount =
     orders.filter((order) => order.status === "pending").length +
     musicOrders.filter((order) =>
+      ["unpaid", "pending", "pending_verification"].includes(
+        order.payment_status
+      )
+    ).length +
+    musicReleaseOrders.filter((order) =>
       ["unpaid", "pending", "pending_verification"].includes(
         order.payment_status
       )
@@ -291,11 +327,18 @@ export default function CustomerDashboard() {
     orders.filter((order) => order.status === "paid").length +
     musicOrders.filter(
       (order) => order.payment_status === "paid"
+    ).length +
+    musicReleaseOrders.filter(
+      (order) => order.payment_status === "paid"
     ).length;
 
-  const deliveredMusicCount = musicOrders.filter(
-    (order) => order.delivery_status === "sent"
-  ).length;
+  const deliveredMusicCount =
+    musicOrders.filter(
+      (order) => order.delivery_status === "sent"
+    ).length +
+    musicReleaseOrders.filter(
+      (order) => order.delivery_status === "delivered"
+    ).length;
 
   if (loading) {
     return (
@@ -315,7 +358,6 @@ export default function CustomerDashboard() {
             <h1 className="text-2xl font-extrabold text-emerald-900 sm:text-3xl">
               ADCreativePH
             </h1>
-
             <p className="mt-1 text-sm text-slate-500">
               My Customer Dashboard
             </p>
@@ -364,36 +406,28 @@ export default function CustomerDashboard() {
         {/* DASHBOARD SUMMARY */}
         <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-2xl border border-pink-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-pink-700">
-              Total Orders
-            </p>
+            <p className="text-sm text-pink-700">Total Orders</p>
             <p className="mt-2 text-3xl font-extrabold text-emerald-900">
               {totalOrders}
             </p>
           </div>
 
           <div className="rounded-2xl border border-yellow-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-yellow-700">
-              Pending Payments
-            </p>
+            <p className="text-sm text-yellow-700">Pending Payments</p>
             <p className="mt-2 text-3xl font-extrabold text-yellow-700">
               {pendingCount}
             </p>
           </div>
 
           <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-emerald-700">
-              Paid Orders
-            </p>
+            <p className="text-sm text-emerald-700">Paid Orders</p>
             <p className="mt-2 text-3xl font-extrabold text-emerald-800">
               {paidCount}
             </p>
           </div>
 
           <div className="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm">
-            <p className="text-sm text-blue-700">
-              Music Delivered
-            </p>
+            <p className="text-sm text-blue-700">Music Delivered</p>
             <p className="mt-2 text-3xl font-extrabold text-blue-800">
               {deliveredMusicCount}
             </p>
@@ -439,7 +473,6 @@ export default function CustomerDashboard() {
               <h2 className="text-xl font-extrabold text-emerald-900">
                 🛍️ Digital Product Orders
               </h2>
-
               <p className="mt-1 text-sm text-slate-500">
                 Your purchased digital products and downloads.
               </p>
@@ -472,7 +505,6 @@ export default function CustomerDashboard() {
                       <h3 className="font-bold text-emerald-900">
                         {order.product_name}
                       </h3>
-
                       <p className="mt-1 text-sm text-slate-500">
                         {order.selected_plan}
                       </p>
@@ -487,18 +519,14 @@ export default function CustomerDashboard() {
 
                   <div className="mt-5 grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
                     <div>
-                      <p className="text-xs text-slate-500">
-                        Amount
-                      </p>
+                      <p className="text-xs text-slate-500">Amount</p>
                       <p className="mt-1 font-bold text-emerald-800">
                         ₱{formatPrice(order.amount)}
                       </p>
                     </div>
 
                     <div>
-                      <p className="text-xs text-slate-500">
-                        Order Date
-                      </p>
+                      <p className="text-xs text-slate-500">Order Date</p>
                       <p className="mt-1 text-sm text-slate-700">
                         {formatDate(order.created_at)}
                       </p>
@@ -539,7 +567,6 @@ export default function CustomerDashboard() {
                       >
                         Access My Download
                       </button>
-
                       <p className="mt-2 text-xs text-slate-500">
                         Access your purchased digital product.
                       </p>
@@ -558,7 +585,6 @@ export default function CustomerDashboard() {
               <h2 className="text-xl font-extrabold text-emerald-900">
                 🎵 AI Music Service Orders
               </h2>
-
               <p className="mt-1 text-sm text-slate-500">
                 Track your song production, payment, and delivery.
               </p>
@@ -572,11 +598,9 @@ export default function CustomerDashboard() {
           {musicOrders.length === 0 ? (
             <div className="rounded-2xl border border-pink-100 bg-white p-8 text-center shadow-sm">
               <div className="mb-3 text-4xl">🎵</div>
-
               <h3 className="font-bold text-slate-800">
                 No AI Music orders yet
               </h3>
-
               <p className="mt-2 text-sm text-slate-500">
                 Your AI Music orders will appear here after you place an order while logged in.
               </p>
@@ -593,7 +617,6 @@ export default function CustomerDashboard() {
                       <h3 className="font-bold text-emerald-900">
                         {order.song_title}
                       </h3>
-
                       <p className="mt-1 text-sm text-slate-500">
                         {order.package_name}
                       </p>
@@ -617,9 +640,7 @@ export default function CustomerDashboard() {
                     </div>
 
                     <div>
-                      <p className="text-xs text-slate-500">
-                        Order Date
-                      </p>
+                      <p className="text-xs text-slate-500">Order Date</p>
                       <p className="mt-1 text-sm text-slate-700">
                         {formatDate(order.created_at)}
                       </p>
@@ -659,7 +680,6 @@ export default function CustomerDashboard() {
                     )}
                   </div>
 
-                  {/* MUSIC DELIVERY */}
                   {order.delivery_status === "sent" &&
                     order.google_drive_url && (
                       <div className="mt-5 border-t border-slate-100 pt-4">
@@ -671,7 +691,6 @@ export default function CustomerDashboard() {
                         >
                           Access My Music
                         </a>
-
                         <p className="mt-2 text-xs text-slate-500">
                           Your music delivery link is available.
                         </p>
@@ -697,9 +716,148 @@ export default function CustomerDashboard() {
                           ? "Your audio is ready for delivery."
                           : "Your music order is being processed."}
                       </p>
-
                       <p className="mt-1 text-xs text-slate-600">
                         We will update your order when your music is ready.
+                      </p>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* MUSIC RELEASE ONLY ORDERS */}
+        <section className="mb-10">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold text-emerald-900">
+                🎧 Music Release Only Orders
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Track your DistroKid release and access your HyperFollow link.
+              </p>
+            </div>
+
+            <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-bold text-emerald-800">
+              {musicReleaseOrders.length} Orders
+            </span>
+          </div>
+
+          {musicReleaseOrders.length === 0 ? (
+            <div className="rounded-2xl border border-pink-100 bg-white p-8 text-center shadow-sm">
+              <div className="mb-3 text-4xl">🎧</div>
+              <h3 className="font-bold text-slate-800">
+                No Music Release Only orders yet
+              </h3>
+              <p className="mt-2 text-sm text-slate-500">
+                Your Music Release Only orders will appear here.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {musicReleaseOrders.map((order) => (
+                <article
+                  key={order.id}
+                  className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-bold text-emerald-900">
+                        {order.package_name}
+                      </h3>
+                      <p className="mt-1 text-sm text-slate-500">
+                        {order.song_count} Song Release
+                      </p>
+                    </div>
+
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${statusStyle(order.payment_status)}`}
+                    >
+                      Payment: {readableStatus(order.payment_status)}
+                    </span>
+                  </div>
+
+                  <div className="mt-5 grid gap-4 border-t border-slate-100 pt-4 sm:grid-cols-2">
+                    <div>
+                      <p className="text-xs text-slate-500">Package Price</p>
+                      <p className="mt-1 font-bold text-emerald-800">
+                        ₱{formatPrice(order.package_price)}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="text-xs text-slate-500">Order Date</p>
+                      <p className="mt-1 text-sm text-slate-700">
+                        {formatDate(order.created_at)}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="text-xs text-slate-500">Artist Identity</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-700">
+                        {order.artist_identity || "Pending Assignment"}
+                      </p>
+                    </div>
+
+                    <div>
+                      <p className="text-xs text-slate-500">Payment Method</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-700">
+                        {order.payment_method || "Not yet selected"}
+                      </p>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <p className="text-xs text-slate-500">
+                        Release Delivery Status
+                      </p>
+                      <p className="mt-1">
+                        <span
+                          className={`inline-flex rounded-full px-3 py-1 text-xs font-bold ${statusStyle(order.delivery_status)}`}
+                        >
+                          {readableStatus(order.delivery_status)}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  {order.hyperfollow_url ? (
+                    <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+                      <p className="font-bold text-emerald-900">
+                        Your HyperFollow Link is Ready!
+                      </p>
+                      <p className="mt-1 text-sm text-emerald-800">
+                        Your release link is available. Open it to view your music release.
+                      </p>
+
+                      <a
+                        href={order.hyperfollow_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-4 inline-flex break-all rounded-xl bg-emerald-800 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700"
+                      >
+                        Open My HyperFollow Link
+                      </a>
+
+                      <p className="mt-3 break-all text-xs text-emerald-700">
+                        {order.hyperfollow_url}
+                      </p>
+
+                      {order.delivered_at && (
+                        <p className="mt-3 text-xs text-emerald-700">
+                          Release email sent: {formatDate(order.delivered_at)}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-5 rounded-xl border border-pink-100 bg-pink-50 p-4">
+                      <p className="text-sm font-semibold text-emerald-900">
+                        {order.payment_status !== "paid"
+                          ? "Waiting for payment verification."
+                          : "Your release is being processed."}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-600">
+                        Your HyperFollow link will appear here once ADCreativePH has completed the release delivery.
                       </p>
                     </div>
                   )}

@@ -157,7 +157,37 @@ export async function GET(request: NextRequest) {
 
     const supabase = getSupabase();
 
-    const { data: order, error: orderError } = await supabase
+    const { data: releaseOrder, error: releaseOrderError } =
+  await supabase
+    .from("music_release_orders")
+    .select(
+      "id, customer_name, customer_email, package_name, package_price, payment_status, song_count"
+    )
+    .eq("id", orderId)
+    .eq("customer_email", email)
+    .maybeSingle();
+
+if (releaseOrderError) {
+  console.error("Music release payment order error:", releaseOrderError);
+  return json(
+    { success: false, error: "Unable to load your order." },
+    500
+  );
+}
+
+let order: {
+  id: string;
+  customer_name: string;
+  customer_email: string;
+  package_name: string;
+  package_price: number;
+  payment_status: string;
+  song_count?: number;
+} | null = releaseOrder;
+
+if (!order) {
+  const { data: musicOrder, error: musicOrderError } =
+    await supabase
       .from("music_orders")
       .select(
         "id, customer_name, customer_email, package_name, package_price, payment_status"
@@ -166,27 +196,26 @@ export async function GET(request: NextRequest) {
       .eq("customer_email", email)
       .maybeSingle();
 
-    if (orderError) {
-      console.error("Music payment order error:", orderError);
+  if (musicOrderError) {
+    console.error("Music payment order error:", musicOrderError);
+    return json(
+      { success: false, error: "Unable to load your order." },
+      500
+    );
+  }
 
-      return json(
-        {
-          success: false,
-          error: "Unable to load your order.",
-        },
-        500
-      );
-    }
+  order = musicOrder;
+}
 
-    if (!order) {
-      return json(
-        {
-          success: false,
-          error: "Order not found. Please check your details.",
-        },
-        404
-      );
-    }
+if (!order) {
+  return json(
+    {
+      success: false,
+      error: "Order not found. Please check your details.",
+    },
+    404
+  );
+}
 
     const { data: payments, error: paymentError } = await supabase
       .from("payment_settings")
@@ -231,7 +260,6 @@ export async function POST(request: NextRequest) {
   let supabase: ReturnType<typeof getSupabase> | null = null;
 
   try {
-    // Reject oversized requests before parsing multipart data.
     const contentLength = Number(
       request.headers.get("content-length")
     );
@@ -249,7 +277,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Enforce the actual request body size as well.
     const requestBytes = await readRequestBodyWithLimit(
       request,
       MAX_REQUEST_SIZE
@@ -265,7 +292,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Reconstruct the request for multipart parsing.
     const headers = new Headers(request.headers);
     headers.delete("content-length");
     headers.delete("transfer-encoding");
@@ -299,7 +325,6 @@ export async function POST(request: NextRequest) {
     const reference = clean(
       formData.get("payment_reference")
     );
-
     const proof = formData.get("proof");
 
     if (
@@ -347,16 +372,22 @@ export async function POST(request: NextRequest) {
 
     supabase = getSupabase();
 
-    // Verify that the order belongs to the supplied email.
-    const { data: order, error: orderError } = await supabase
-      .from("music_orders")
+    // Check Music Release Only first.
+    const {
+      data: releaseOrder,
+      error: releaseOrderError,
+    } = await supabase
+      .from("music_release_orders")
       .select("id, customer_email, payment_status")
       .eq("id", orderId)
       .eq("customer_email", email)
       .maybeSingle();
 
-    if (orderError) {
-      console.error("Music payment lookup error:", orderError);
+    if (releaseOrderError) {
+      console.error(
+        "Music release payment lookup error:",
+        releaseOrderError
+      );
 
       return json(
         {
@@ -366,6 +397,44 @@ export async function POST(request: NextRequest) {
         500
       );
     }
+
+    // Fall back to the existing AI Music orders table.
+    let musicOrder: {
+      id: string;
+      customer_email: string;
+      payment_status: string;
+    } | null = null;
+
+    if (!releaseOrder) {
+      const {
+        data,
+        error: musicOrderError,
+      } = await supabase
+        .from("music_orders")
+        .select("id, customer_email, payment_status")
+        .eq("id", orderId)
+        .eq("customer_email", email)
+        .maybeSingle();
+
+      if (musicOrderError) {
+        console.error(
+          "Music payment lookup error:",
+          musicOrderError
+        );
+
+        return json(
+          {
+            success: false,
+            error: "Unable to verify your order.",
+          },
+          500
+        );
+      }
+
+      musicOrder = data;
+    }
+
+    const order = releaseOrder ?? musicOrder;
 
     if (!order) {
       return json(
@@ -381,20 +450,22 @@ export async function POST(request: NextRequest) {
       return json(
         {
           success: false,
-          error: "This order has already submitted payment or has been processed.",
+          error: "This order already has a payment submission or has been processed.",
         },
         409
       );
     }
 
-    // Confirm that the selected payment method is active.
-    const { data: paymentSetting, error: settingError } =
-      await supabase
-        .from("payment_settings")
-        .select("payment_method")
-        .eq("payment_method", method)
-        .eq("is_active", true)
-        .maybeSingle();
+    // Confirm the selected GCash or Maya account is active.
+    const {
+      data: paymentSetting,
+      error: settingError,
+    } = await supabase
+      .from("payment_settings")
+      .select("payment_method")
+      .eq("payment_method", method)
+      .eq("is_active", true)
+      .maybeSingle();
 
     if (settingError) {
       console.error(
@@ -421,11 +492,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Generate the storage path on the server.
-    const proofPath =
-      `music-orders/${orderId}/${randomUUID()}.${detectedImage.extension}`;
+    // Use a separate folder for Music Release Only proofs.
+    const folder = releaseOrder
+      ? "music-release-orders"
+      : "music-orders";
 
-    // Upload using the server-side service role.
+    const proofPath =
+      `${folder}/${orderId}/${randomUUID()}.${detectedImage.extension}`;
+
     const { error: uploadError } = await supabase.storage
       .from(BUCKET)
       .upload(proofPath, proofBytes, {
@@ -450,9 +524,29 @@ export async function POST(request: NextRequest) {
 
     uploadedPath = proofPath;
 
-    // Only one unpaid submission can win this conditional update.
-    const { data: updatedOrder, error: updateError } =
-      await supabase
+    // Update only the table where the order was found.
+    let updatedOrder: { id: string } | null = null;
+    let updateError: { message: string } | null = null;
+
+    if (releaseOrder) {
+      const result = await supabase
+        .from("music_release_orders")
+        .update({
+          payment_method: method,
+          payment_reference: reference,
+          proof_path: proofPath,
+          payment_status: "pending_verification",
+        })
+        .eq("id", orderId)
+        .eq("customer_email", email)
+        .eq("payment_status", "unpaid")
+        .select("id")
+        .maybeSingle();
+
+      updatedOrder = result.data;
+      updateError = result.error;
+    } else {
+      const result = await supabase
         .from("music_orders")
         .update({
           payment_method: method,
@@ -466,13 +560,16 @@ export async function POST(request: NextRequest) {
         .select("id")
         .maybeSingle();
 
+      updatedOrder = result.data;
+      updateError = result.error;
+    }
+
     if (updateError || !updatedOrder) {
       console.error(
         "Music payment update error:",
         updateError
       );
 
-      // Remove the uploaded file if the order update failed.
       const { error: cleanupError } = await supabase.storage
         .from(BUCKET)
         .remove([proofPath]);
@@ -505,7 +602,6 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error("Music payment POST error:", error);
 
-    // Best-effort cleanup if an error occurs after upload.
     if (uploadedPath && supabase) {
       const { error: cleanupError } = await supabase.storage
         .from(BUCKET)

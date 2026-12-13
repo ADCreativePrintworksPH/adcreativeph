@@ -10,6 +10,7 @@ type Order = {
   orderType: string;
   customerName: string;
   customerEmail: string;
+  releaseEmail?: string;
   itemName: string;
   packageName: string;
   amount: number;
@@ -115,12 +116,11 @@ export default function OrderMonitoringPage() {
           order.id,
           order.customerName,
           order.customerEmail,
+          order.releaseEmail,
           order.itemName,
           order.packageName,
         ].some((value) =>
-          String(value ?? "")
-            .toLowerCase()
-            .includes(normalizedSearch)
+          String(value ?? "").toLowerCase().includes(normalizedSearch)
         );
 
       const matchesType =
@@ -142,20 +142,14 @@ export default function OrderMonitoringPage() {
         ? new Date(order.createdAt).toISOString().slice(0, 10)
         : "";
 
-      const matchesDateFrom =
-        !dateFrom || orderDate >= dateFrom;
-
-      const matchesDateTo =
-        !dateTo || orderDate <= dateTo;
-
       return (
         matchesSearch &&
         matchesType &&
         matchesPayment &&
         matchesDelivery &&
         matchesMethod &&
-        matchesDateFrom &&
-        matchesDateTo
+        (!dateFrom || orderDate >= dateFrom) &&
+        (!dateTo || orderDate <= dateTo)
       );
     });
   }, [
@@ -169,20 +163,20 @@ export default function OrderMonitoringPage() {
     dateTo,
   ]);
 
-const totalAmount = filteredOrders
-  .filter((order) => {
-    const payment = order.paymentStatus.toLowerCase();
-    const delivery = order.deliveryStatus.toLowerCase();
+  const totalAmount = filteredOrders
+    .filter((order) => {
+      const payment = order.paymentStatus.toLowerCase();
+      const delivery = order.deliveryStatus.toLowerCase();
 
-    return (
-      payment === "paid" ||
-      payment === "approved" ||
-      payment === "completed" ||
-      delivery === "completed" ||
-      delivery === "final"
-    );
-  })
-  .reduce((sum, order) => sum + order.amount, 0);
+      return (
+        payment === "paid" ||
+        payment === "approved" ||
+        payment === "completed" ||
+        delivery === "completed" ||
+        delivery === "final"
+      );
+    })
+    .reduce((sum, order) => sum + order.amount, 0);
 
   const digitalCount = orders.filter(
     (order) => order.orderType === "Digital Product"
@@ -190,6 +184,10 @@ const totalAmount = filteredOrders
 
   const musicCount = orders.filter(
     (order) => order.orderType === "AI Music"
+  ).length;
+
+  const releaseCount = orders.filter(
+    (order) => order.orderType === "Music Release Only"
   ).length;
 
   function formatDate(value: string) {
@@ -225,6 +223,7 @@ const totalAmount = filteredOrders
       "Order Type",
       "Customer Name",
       "Customer Email",
+      "Release Email",
       "Product/Song Title",
       "Package/Plan",
       "Amount",
@@ -244,6 +243,7 @@ const totalAmount = filteredOrders
       order.orderType,
       order.customerName,
       order.customerEmail,
+      order.releaseEmail ?? "",
       order.itemName,
       order.packageName,
       order.amount,
@@ -298,7 +298,8 @@ const totalAmount = filteredOrders
     if (
       status === "paid" ||
       status === "sent" ||
-      status === "shared"
+      status === "shared" ||
+      status === "delivered"
     ) {
       return "bg-emerald-100 text-emerald-800";
     }
@@ -313,7 +314,8 @@ const totalAmount = filteredOrders
     if (
       status === "pending" ||
       status === "pending_verification" ||
-      status === "ready"
+      status === "ready" ||
+      status === "uploading"
     ) {
       return "bg-yellow-100 text-yellow-800";
     }
@@ -345,7 +347,7 @@ const totalAmount = filteredOrders
               Order Monitoring
             </h1>
             <p className="mt-2 text-sm text-slate-500">
-              All Digital Product and AI Music order records in one place.
+              All Digital Product, AI Music, and Music Release Only orders in one place.
             </p>
           </div>
 
@@ -380,8 +382,7 @@ const totalAmount = filteredOrders
           </div>
         )}
 
-        {/* SUMMARY */}
-        <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <div className={cardStyle}>
             <p className="text-sm text-slate-500">Total Orders</p>
             <p className="mt-2 text-3xl font-black text-emerald-900">
@@ -404,16 +405,20 @@ const totalAmount = filteredOrders
           </div>
 
           <div className={cardStyle}>
-            <p className="text-sm text-slate-500">
-              Filtered Order Amount
+            <p className="text-sm text-slate-500">Music Release Only</p>
+            <p className="mt-2 text-3xl font-black text-pink-700">
+              {releaseCount}
             </p>
+          </div>
+
+          <div className={cardStyle}>
+            <p className="text-sm text-slate-500">Filtered Order Amount</p>
             <p className="mt-2 text-2xl font-black text-emerald-900">
               {formatAmount(totalAmount)}
             </p>
           </div>
         </section>
 
-        {/* FILTERS */}
         <section className="mb-6 rounded-2xl border border-pink-100 bg-white p-5 shadow-sm">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-black text-emerald-950">
@@ -453,6 +458,7 @@ const totalAmount = filteredOrders
                 <option value="all">All Orders</option>
                 <option value="Digital Product">Digital Products</option>
                 <option value="AI Music">AI Music</option>
+                <option value="Music Release Only">Music Release Only</option>
               </select>
             </div>
 
@@ -467,9 +473,7 @@ const totalAmount = filteredOrders
               >
                 <option value="all">All Payment Statuses</option>
                 <option value="pending">Pending</option>
-                <option value="pending_verification">
-                  Pending Verification
-                </option>
+                <option value="pending_verification">Pending Verification</option>
                 <option value="paid">Paid</option>
                 <option value="rejected">Rejected</option>
                 <option value="unpaid">Unpaid</option>
@@ -486,12 +490,15 @@ const totalAmount = filteredOrders
                 className={selectStyle}
               >
                 <option value="all">All Delivery Statuses</option>
-                <option value="not_shared">Not Shared</option>
-                <option value="shared">Shared</option>
-                <option value="not_delivered">Not Delivered</option>
-                <option value="not_sent">Not Sent</option>
+                <option value="pending">Pending</option>
+                <option value="uploading">Uploading</option>
                 <option value="ready">Ready</option>
                 <option value="sent">Sent</option>
+                <option value="delivered">Delivered</option>
+                <option value="not_shared">Not Shared</option>
+                <option value="shared">Shared</option>
+                <option value="not_sent">Not Sent</option>
+                <option value="not_delivered">Not Delivered</option>
               </select>
             </div>
 
@@ -544,14 +551,13 @@ const totalAmount = filteredOrders
           </p>
         </section>
 
-        {/* COMBINED TABLE */}
         <section className="overflow-hidden rounded-2xl border border-pink-100 bg-white shadow-sm">
           <div className="border-b border-pink-100 p-5">
             <h2 className="text-lg font-black text-emerald-950">
               All Order Records
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Digital Products and AI Music combined.
+              Digital Products, AI Music, and Music Release Only combined.
             </p>
           </div>
 
@@ -571,13 +577,14 @@ const totalAmount = filteredOrders
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1250px] text-left text-sm">
+              <table className="w-full min-w-[1350px] text-left text-sm">
                 <thead className="bg-emerald-950 text-white">
                   <tr>
                     <th className="px-4 py-4">Order ID</th>
                     <th className="px-4 py-4">Order Date</th>
                     <th className="px-4 py-4">Type</th>
                     <th className="px-4 py-4">Customer</th>
+                    <th className="px-4 py-4">Release Email</th>
                     <th className="px-4 py-4">Product / Song</th>
                     <th className="px-4 py-4">Package / Plan</th>
                     <th className="px-4 py-4">Amount</th>
@@ -608,7 +615,9 @@ const totalAmount = filteredOrders
                           className={`rounded-full px-3 py-1 text-xs font-bold ${
                             order.orderType === "AI Music"
                               ? "bg-pink-100 text-pink-800"
-                              : "bg-emerald-100 text-emerald-800"
+                              : order.orderType === "Music Release Only"
+                                ? "bg-purple-100 text-purple-800"
+                                : "bg-emerald-100 text-emerald-800"
                           }`}
                         >
                           {order.orderType}
@@ -622,6 +631,10 @@ const totalAmount = filteredOrders
                         <p className="mt-1 break-all text-xs text-slate-500">
                           {order.customerEmail || "—"}
                         </p>
+                      </td>
+
+                      <td className="max-w-48 break-all px-4 py-4 text-xs text-emerald-800">
+                        {order.releaseEmail || "—"}
                       </td>
 
                       <td className="max-w-48 px-4 py-4 font-semibold text-slate-800">
