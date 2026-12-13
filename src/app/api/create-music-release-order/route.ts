@@ -188,15 +188,21 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    
     // ROYALTY OPTION
     const royaltyOption = cleanText(body.royalty_option, 50);
 
-    if (
-      royaltyOption !== "client_80_adcreative_20" &&
-      royaltyOption !== "split_50_50"
-    ) {
+    if (royaltyOption !== "client_95_adcreative_5") {
       return jsonError("Invalid royalty-sharing option.");
     }
+
+    // REQUIRED ROYALTY AGREEMENT
+    if (body.terms_accepted !== true) {
+      return jsonError(
+        "You must accept the 95% Client / 5% ADCreativePH royalty agreement."
+      );
+    }
+
 
     // CUSTOMER DETAILS
     const customerName = cleanText(body.customer_name, 150);

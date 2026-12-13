@@ -108,7 +108,7 @@ type MusicReleaseForm = {
   release_email: string;
   customer_phone: string;
   package_name: string;
-  royalty_option: "client_80_adcreative_20" | "split_50_50";
+  royalty_option: "client_95_adcreative_5";
   google_drive_url: string;
   artwork_brief: string;
   artwork_reference_urls: string;
@@ -205,7 +205,7 @@ const initialMusicReleaseForm: MusicReleaseForm = {
   release_email: "",
   customer_phone: "",
   package_name: "1 Song",
-  royalty_option: "client_80_adcreative_20",
+  royalty_option: "client_95_adcreative_5",
   google_drive_url: "",
   artwork_brief: "",
   artwork_reference_urls: "",
@@ -703,7 +703,7 @@ function updateMusicReleaseTrack(
             .split(/[\n,]+/)
             .map((url) => url.trim())
             .filter(Boolean),
-        terms_accepted: true,
+        terms_accepted: musicReleaseForm.terms_accepted,
         tracks: musicReleaseForm.tracks.map((track) => ({
           ...track,
           ...(isSingleSong && audioFile
@@ -1703,55 +1703,25 @@ if (uploadError) {
               </div>
             </div>
 
-            <div>
-              <h3 className="text-xl font-black">Royalty Sharing</h3>
-              <div className="mt-4 grid gap-4 md:grid-cols-2">
-                <label className="flex cursor-pointer gap-3 rounded-xl border border-pink-200 p-4">
-                  <input
-                    type="radio"
-                    name="music-release-royalty"
-                    checked={
-                      musicReleaseForm.royalty_option ===
-                      "client_80_adcreative_20"
-                    }
-                    onChange={() =>
-                      setMusicReleaseForm((p) => ({
-                        ...p,
-                        royalty_option: "client_80_adcreative_20",
-                      }))
-                    }
-                  />
-                  <span>
-                    <strong>80% Client / 20% ADCreativePH</strong>
-                    <span className="block text-sm text-slate-500">
-                      Royalty-sharing arrangement
-                    </span>
-                  </span>
-                </label>
-
-                <label className="flex cursor-pointer gap-3 rounded-xl border border-pink-200 p-4">
-                  <input
-                    type="radio"
-                    name="music-release-royalty"
-                    checked={
-                      musicReleaseForm.royalty_option === "split_50_50"
-                    }
-                    onChange={() =>
-                      setMusicReleaseForm((p) => ({
-                        ...p,
-                        royalty_option: "split_50_50",
-                      }))
-                    }
-                  />
-                  <span>
-                    <strong>50% Client / 50% ADCreativePH</strong>
-                    <span className="block text-sm text-slate-500">
-                      Equal royalty-sharing arrangement
-                    </span>
-                  </span>
-                </label>
-              </div>
-            </div>
+            
+<div>
+  <h3 className="text-xl font-black">Royalty Sharing</h3>
+  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4">
+    <strong className="text-emerald-900">
+      95% Client / 5% ADCreativePH
+    </strong>
+    <p className="mt-2 text-sm text-slate-600">
+      The customer receives 95% and ADCreativePH receives 5% of
+      the net streaming royalties actually received for the released song.
+      The 5% share compensates ADCreativePH for release administration
+      and the use of its artist profile.
+    </p>
+    <p className="mt-2 text-sm text-slate-600">
+      A DistroKid account through the invitation provided by
+      ADCreativePH is required for this release arrangement.
+    </p>
+  </div>
+</div>
 
             <div>
               <h3 className="text-xl font-black">
@@ -2022,11 +1992,15 @@ if (uploadError) {
                 className="mt-1"
               />
               <span>
-                I confirm that I own or have permission to distribute all
-                submitted music and materials. I agree to the royalty-sharing
-                arrangement and understand that copyright ownership is not
-                transferred by this agreement. Distribution approval and
-                release dates are subject to platform review.
+                 I confirm that I own or have permission to distribute all submitted
+  music and materials. I agree that ADCreativePH will receive 5% of
+  the net streaming royalties actually received for the released song,
+  while I receive 95%. I authorize ADCreativePH to handle the release
+  administration and use its assigned artist profile for distribution.
+  I understand that I must create or use a DistroKid account through
+  the invitation provided by ADCreativePH. This agreement does not
+  transfer copyright ownership. Distribution approval and release
+  dates are subject to platform review.
               </span>
             </label>
 
